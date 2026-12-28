@@ -1,0 +1,198 @@
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+
+-- Đợi LocalPlayer load xong
+local player = Players.LocalPlayer
+while not player do
+    task.wait()
+    player = Players.LocalPlayer
+end
+
+-- Danh sách Username Admin (viết thường)
+local ADMIN_USERS = {
+    ["abzzmpp"] = true,
+    ["aitdz01"] = true,
+    ["me0slap0you"] = true,
+}
+
+local TEST_URL = "https://raw.githubusercontent.com/BlueAbzzait36xd/Fixlag-Project-Extreme-/refs/heads/main/ad%20test"
+local RELEASE_URL = "https://raw.githubusercontent.com/BlueAbzzait36xd/Fixlag-Project-Extreme-/refs/heads/main/fixlag%20extreme"
+
+-- Hàm tải và chạy script từ URL
+local function runScript(url)
+    local ok, source = pcall(function()
+        return game:HttpGet(url)
+    end)
+
+    if ok and type(source) == "string" and source ~= "" then
+        local fn, err = loadstring(source)
+        if fn then
+            task.spawn(fn)
+        else
+            warn("[FixLag Loader] Lỗi script:", err)
+        end
+    else
+        warn("[FixLag Loader] Không tải được link:", url, source)
+    end
+end
+
+-- Hàm kéo thả bảng (Mobile + PC)
+local function makeDraggable(dragHandle, targetFrame)
+    local dragging = false
+    local dragInput, dragStart, startPos
+
+    dragHandle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = targetFrame.Position
+
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+
+    dragHandle.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if input == dragInput and dragging then
+            local delta = input.Position - dragStart
+            targetFrame.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+end
+
+-- Giao diện chọn bản chạy dành riêng cho Admin
+local function showAdminSelector()
+    local playerGui = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui", 15)
+    if not playerGui then
+        runScript(TEST_URL)
+        return
+    end
+
+    local old = playerGui:FindFirstChild("FixLagAdminSelector")
+    if old then old:Destroy() end
+
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "FixLagAdminSelector"
+    screenGui.ResetOnSpawn = false
+    screenGui.IgnoreGuiInset = true
+    screenGui.DisplayOrder = 1000
+    screenGui.Parent = playerGui
+
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(0, 240, 0, 142)
+    frame.Position = UDim2.new(0.5, -120, 0.5, -71)
+    frame.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+    frame.BackgroundTransparency = 0.08
+    frame.BorderSizePixel = 0
+    frame.Active = true
+    frame.Parent = screenGui
+
+    local frameCorner = Instance.new("UICorner")
+    frameCorner.CornerRadius = UDim.new(0, 10)
+    frameCorner.Parent = frame
+
+    -- Tiêu đề + nút đóng [X]
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -36, 0, 32)
+    title.Position = UDim2.new(0, 10, 0, 4)
+    title.BackgroundTransparency = 1
+    title.Text = "⠿ Admin: " .. player.Name
+    title.TextColor3 = Color3.fromRGB(240, 240, 240)
+    title.TextSize = 13
+    title.Font = Enum.Font.GothamBold
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Active = true
+    title.Parent = frame
+
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Size = UDim2.new(0, 24, 0, 24)
+    closeBtn.Position = UDim2.new(1, -30, 0, 7)
+    closeBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 58)
+    closeBtn.BorderSizePixel = 0
+    closeBtn.Text = "X"
+    closeBtn.TextColor3 = Color3.fromRGB(220, 220, 220)
+    closeBtn.TextSize = 12
+    closeBtn.Font = Enum.Font.GothamBold
+    closeBtn.Parent = frame
+
+    local closeCorner = Instance.new("UICorner")
+    closeCorner.CornerRadius = UDim.new(0, 6)
+    closeCorner.Parent = closeBtn
+
+    -- Nút 1: Chạy Admin Test
+    local testBtn = Instance.new("TextButton")
+    testBtn.Size = UDim2.new(1, -20, 0, 40)
+    testBtn.Position = UDim2.new(0, 10, 0, 42)
+    testBtn.BackgroundColor3 = Color3.fromRGB(65, 115, 220)
+    testBtn.BorderSizePixel = 0
+    testBtn.Text = "▶ Chạy Admin Test"
+    testBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    testBtn.TextSize = 13
+    testBtn.Font = Enum.Font.GothamSemibold
+    testBtn.Parent = frame
+
+    local testCorner = Instance.new("UICorner")
+    testCorner.CornerRadius = UDim.new(0, 8)
+    testCorner.Parent = testBtn
+
+    -- Nút 2: Chạy Release
+    local releaseBtn = Instance.new("TextButton")
+    releaseBtn.Size = UDim2.new(1, -20, 0, 40)
+    releaseBtn.Position = UDim2.new(0, 10, 0, 90)
+    releaseBtn.BackgroundColor3 = Color3.fromRGB(46, 145, 85)
+    releaseBtn.BorderSizePixel = 0
+    releaseBtn.Text = "▶ Chạy Release"
+    releaseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    releaseBtn.TextSize = 13
+    releaseBtn.Font = Enum.Font.GothamSemibold
+    releaseBtn.Parent = frame
+
+    local releaseCorner = Instance.new("UICorner")
+    releaseCorner.CornerRadius = UDim.new(0, 8)
+    releaseCorner.Parent = releaseBtn
+
+    local chosen = false
+    local function selectAndRun(url)
+        if chosen then return end
+        chosen = true
+        screenGui:Destroy()
+        runScript(url)
+    end
+
+    testBtn.MouseButton1Click:Connect(function()
+        selectAndRun(TEST_URL)
+    end)
+
+    releaseBtn.MouseButton1Click:Connect(function()
+        selectAndRun(RELEASE_URL)
+    end)
+
+    closeBtn.MouseButton1Click:Connect(function()
+        if chosen then return end
+        chosen = true
+        screenGui:Destroy()
+    end)
+
+    makeDraggable(title, frame)
+    makeDraggable(frame, frame)
+end
+
+--// KIỂM TRA QUYỀN VÀ CHẠY //--
+local isAdmin = ADMIN_USERS[string.lower(player.Name)] == true
+if isAdmin then
+    showAdminSelector()
+else
+    runScript(RELEASE_URL)
+end
