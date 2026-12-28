@@ -1,0 +1,611 @@
+--// CẤU HÌNH SCRIPT FIX LAG MOBILE (BẢN TỐI ƯU + DRAGGABLE UI) //--
+local CONFIG = {
+    -- Tối ưu Part & Vật thể
+    GrayColor = Color3.fromRGB(128, 128, 128), -- Màu xám cho Part
+    TurnPartsGray = true,                      -- Chuyển Part thành xám + SmoothPlastic
+    FlattenSemiTransparent = true,             -- Ép vật thể bán trong suốt (kính mờ...) hết mờ để chống lag GPU
+    SemiTransparentTarget = 0,                 -- 0 = đặc hoàn toàn (vẫn nhìn thấy để đi), 1 = ẩn hẳn
+    DeleteMovingParts = true,                  -- Move part = Delete (Xóa part di chuyển, trừ nhân vật/Tool)
+    DeleteNonCollideParts = true,              -- Xóa Part tắt CanCollide (đi xuyên vật thể)
+    KeepInteractiveParts = true,               -- Giữ lại Part tắt CanCollide nếu có nút bấm/cổng chạm/ghế
+
+    -- Tối ưu Nhân vật, Hiệu ứng, Texture
+    RemoveAccessories = true,                  -- Xóa Accessory & quần áo Player
+    DisableEffects = true,                     -- Tắt VFX, Highlight, Light, PostEffect (Enabled = false)
+    HideTextures = true,                       -- Decal/Texture -> Transparency = 1, xóa SurfaceAppearance & TextureID
+    RemoveSky = true,                          -- Xóa Skybox để tiết kiệm VRAM
+    DisableSoundEffects = true,                -- Tắt DSP SoundEffect (Reverb, Echo...) & AmbientReverb
+
+    -- Tối ưu 3D UI
+    DisableBillboardGui = true,                -- Mặc định tắt BillboardGui (có thể bật/tắt lại bằng nút trên UI)
+    DisableSurfaceGui = true,                  -- Tắt màn hình/chữ gắn lên tường
+    DisableViewportFrame = true,               -- Tắt khung xem mô hình 3D thu nhỏ trong UI
+
+    -- Hệ thống & Refresh
+    LowerGraphics = true,                      -- Graphic = 1, Lighting, Nước Terrain
+    RefreshInterval = 3,                       -- Thời gian (giây) kiểm tra lại các object đã lưu
+    BatchSize = 500,                           -- Nhường frame mỗi ~500 instance khi quét
+
+    -- Whitelist từ khóa tên object quan trọng (VD: cảnh báo skill boss, thanh máu...)
+    WhitelistKeywords = {
+        -- "bosswarning",
+        -- "indicator",
+        -- "telegraph",
+    }
+}
+
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local SoundService = game:GetService("SoundService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+
+local trackedPositions = setmetatable({}, { __mode = "k" })
+local billboardOriginalState = setmetatable({}, { __mode = "k" })
+local trackedObjects = {}
+local trackedSet = {}
+
+local fixLagGui = nil
+local statusLabel = nil
+local billboardBtn = nil
+
+local function addTracked(obj)
+    if not trackedSet[obj] then
+        trackedSet[obj] = true
+        trackedObjects[#trackedObjects + 1] = obj
+    end
+end
+
+-- Kiểm tra object (hoặc model cha) có nằm trong Whitelist không
+local function isWhitelisted(obj)
+    if #CONFIG.WhitelistKeywords == 0 then return false end
+    local current = obj
+    while current and current ~= Workspace and current ~= game do
+        local lowerName = string.lower(current.Name)
+        for _, keyword in ipairs(CONFIG.WhitelistKeywords) do
+            if string.find(lowerName, string.lower(keyword), 1, true) then
+                return true
+            end
+        end
+        current = current.Parent
+    end
+    return false
+end
+
+-- Kiểm tra object có thuộc Nhân vật (Player/NPC), Tool, hoặc Camera góc nhìn thứ nhất không
+local function isProtectedObject(obj)
+    local cam = Workspace.CurrentCamera
+    if cam and obj:IsDescendantOf(cam) then
+        return true
+    end
+
+    local current = obj
+    while current and current ~= Workspace do
+        if current:IsA("Tool") then
+            return true
+        end
+        if current:IsA("Model") and current:FindFirstChildOfClass("Humanoid") then
+            return true
+        end
+        current = current.Parent
+    end
+    return false
+end
+
+-- Kiểm tra Part có chức năng tương tác (chạm dịch chuyển, nút bấm, ghế ngồi...) không
+local function isInteractivePart(obj)
+    if obj:IsA("Seat") or obj:IsA("VehicleSeat") or obj:IsA("SpawnLocation") then
+        return true
+    end
+    for _, child in ipairs(obj:GetChildren()) do
+        if child:IsA("TouchTransmitter") or child:IsA("ProximityPrompt") or child:IsA("ClickDetector") then
+            return true
+        end
+    end
+    return false
+end
+
+-- Tối ưu Graphic = 1, Lighting, Nước Terrain và SoundService
+local function optimizeGraphics()
+    if CONFIG.LowerGraphics then
+        pcall(function()
+            settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+        end)
+
+        pcall(function()
+            Lighting.GlobalShadows = false
+            Lighting.EnvironmentDiffuseScale = 0
+            Lighting.EnvironmentSpecularScale = 0
+            Lighting.FogEnd = 9e9
+        end)
+
+        pcall(function()
+            local terrain = Workspace:FindFirstChildOfClass("Terrain")
+            if terrain then
+                terrain.WaterWaveSize = 0
+                terrain.WaterWaveSpeed = 0
+                terrain.WaterReflectance = 0
+                terrain.WaterTransparency = 0
+                terrain.Decoration = false
+            end
+        end)
+    end
+
+    if CONFIG.DisableSoundEffects then
+        pcall(function()
+            SoundService.AmbientReverb = Enum.ReverbType.NoReverb
+        end)
+    end
+end
+
+-- Cập nhật trạng thái toàn bộ BillboardGui khi bấm nút bật/tắt
+local function applyBillboardToggle()
+    for i = 1, #trackedObjects do
+        local obj = trackedObjects[i]
+        if obj and obj.Parent and obj:IsA("BillboardGui") and not isWhitelisted(obj) then
+            if CONFIG.DisableBillboardGui then
+                if billboardOriginalState[obj] == nil then
+                    billboardOriginalState[obj] = obj.Enabled
+                end
+                obj.Enabled = false
+            else
+                local orig = billboardOriginalState[obj]
+                obj.Enabled = (orig ~= nil) and orig or true
+            end
+        end
+    end
+end
+
+-- Xử lý từng object
+local function processObject(obj, isRefresh)
+    if not obj or not obj.Parent then return end
+    if fixLagGui and (obj == fixLagGui or obj:IsDescendantOf(fixLagGui)) then return end
+
+    -- 1. Xóa Accessory & quần áo
+    if CONFIG.RemoveAccessories then
+        if obj:IsA("Accessory") or obj:IsA("Hat") or obj:IsA("Shirt") or obj:IsA("Pants") or obj:IsA("ShirtGraphic") or obj:IsA("CharacterMesh") then
+            obj:Destroy()
+            return
+        end
+    end
+
+    local whitelisted = isWhitelisted(obj)
+
+    -- 2. Tắt 3D UI (BillboardGui có thể bật/tắt bằng nút)
+    if not whitelisted then
+        if obj:IsA("BillboardGui") then
+            if billboardOriginalState[obj] == nil then
+                billboardOriginalState[obj] = obj.Enabled
+            end
+            if CONFIG.DisableBillboardGui then
+                obj.Enabled = false
+            end
+            if not isRefresh then addTracked(obj) end
+            return
+        elseif CONFIG.DisableSurfaceGui and obj:IsA("SurfaceGui") then
+            obj.Enabled = false
+            if not isRefresh then addTracked(obj) end
+            return
+        elseif CONFIG.DisableViewportFrame and obj:IsA("ViewportFrame") then
+            obj.Visible = false
+            if not isRefresh then addTracked(obj) end
+            return
+        end
+    end
+
+    -- 3. Tắt hiệu ứng âm thanh DSP (SoundEffect)
+    if CONFIG.DisableSoundEffects and obj:IsA("SoundEffect") then
+        obj.Enabled = false
+        if not isRefresh then addTracked(obj) end
+        return
+    end
+
+    -- 4. Tắt VFX, Highlight, Light, PostEffect & xóa Sky/Atmosphere/Clouds
+    if CONFIG.DisableEffects and not whitelisted then
+        if obj:IsA("ParticleEmitter") then
+            obj.Enabled = false
+            obj.Rate = 0
+            if not isRefresh then addTracked(obj) end
+            return
+        elseif obj:IsA("Trail") or obj:IsA("Beam") or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") then
+            obj.Enabled = false
+            if not isRefresh then addTracked(obj) end
+            return
+        elseif obj:IsA("Explosion") then
+            obj.Visible = false
+            if not isRefresh then addTracked(obj) end
+            return
+        elseif obj:IsA("Highlight") then
+            obj.Enabled = false
+            if not isRefresh then addTracked(obj) end
+            return
+        elseif obj:IsA("PointLight") or obj:IsA("SpotLight") or obj:IsA("SurfaceLight") then
+            obj.Enabled = false
+            obj.Shadows = false
+            if not isRefresh then addTracked(obj) end
+            return
+        elseif obj:IsA("PostEffect") then
+            obj.Enabled = false
+            if not isRefresh then addTracked(obj) end
+            return
+        elseif obj:IsA("Atmosphere") or obj:IsA("Clouds") then
+            obj:Destroy()
+            return
+        end
+    end
+
+    if CONFIG.RemoveSky and obj:IsA("Sky") then
+        obj:Destroy()
+        return
+    end
+
+    -- 5. Ẩn Decal/Texture (Transparency = 1) & xóa SurfaceAppearance
+    if CONFIG.HideTextures and not whitelisted then
+        if obj:IsA("Decal") or obj:IsA("Texture") then
+            obj.Transparency = 1
+            if not isRefresh then addTracked(obj) end
+            return
+        elseif obj:IsA("SurfaceAppearance") then
+            obj:Destroy()
+            return
+        elseif obj:IsA("SpecialMesh") then
+            pcall(function() obj.TextureId = "" end)
+            return
+        end
+    end
+
+    -- 6. Xử lý BasePart
+    if obj:IsA("BasePart") and not obj:IsA("Terrain") then
+        local protected = isProtectedObject(obj)
+
+        -- Xóa Part tắt CanCollide (đi xuyên vật thể)
+        if CONFIG.DeleteNonCollideParts and not protected and not whitelisted then
+            if obj.CanCollide == false then
+                if not (CONFIG.KeepInteractiveParts and isInteractivePart(obj)) then
+                    obj:Destroy()
+                    return
+                end
+            end
+        end
+
+        -- Move part = Delete
+        if CONFIG.DeleteMovingParts and not protected and not whitelisted then
+            local savedPos = trackedPositions[obj]
+            if not savedPos then
+                trackedPositions[obj] = obj.Position
+            elseif (obj.Position - savedPos).Magnitude > 0.1 then
+                obj:Destroy()
+                return
+            end
+        end
+
+        -- Loại bỏ bán trong suốt gây nặng GPU (0 < Transparency < 1)
+        if CONFIG.FlattenSemiTransparent and not protected and not whitelisted then
+            if obj.Transparency > 0 and obj.Transparency < 1 then
+                obj.Transparency = CONFIG.SemiTransparentTarget
+            end
+        end
+
+        -- Chuyển màu sang xám & chất liệu SmoothPlastic
+        if CONFIG.TurnPartsGray then
+            if obj:IsA("UnionOperation") then
+                pcall(function() obj.UsePartColor = true end)
+            end
+            if obj:IsA("MeshPart") and CONFIG.HideTextures then
+                pcall(function() obj.TextureID = "" end)
+            end
+
+            if obj.Color ~= CONFIG.GrayColor then
+                obj.Color = CONFIG.GrayColor
+            end
+            if obj.Material ~= Enum.Material.SmoothPlastic then
+                obj.Material = Enum.Material.SmoothPlastic
+            end
+            obj.CastShadow = false
+            obj.Reflectance = 0
+        end
+
+        if not isRefresh then
+            addTracked(obj)
+        end
+    end
+end
+
+-- Hàm hỗ trợ kéo thả (Draggable) cho cả Mobile Touch và Chuột PC
+local function makeDraggable(dragHandle, targetFrame)
+    local dragging = false
+    local dragInput, dragStart, startPos
+
+    dragHandle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = targetFrame.Position
+
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+
+    dragHandle.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if input == dragInput and dragging then
+            local delta = input.Position - dragStart
+            targetFrame.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+end
+
+-- Tạo Giao Diện Draggable + Nút bật tắt BillboardGui + Thông báo Success
+local function createUI(playerGui)
+    local old = playerGui:FindFirstChild("FixLagControlUI")
+    if old then old:Destroy() end
+
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "FixLagControlUI"
+    screenGui.ResetOnSpawn = false
+    screenGui.IgnoreGuiInset = true
+    screenGui.DisplayOrder = 999
+    screenGui.Parent = playerGui
+    fixLagGui = screenGui
+
+    -- Bảng điều khiển nổi (Draggable)
+    local mainFrame = Instance.new("Frame")
+    mainFrame.Name = "MainPanel"
+    mainFrame.Size = UDim2.new(0, 175, 0, 70)
+    mainFrame.Position = UDim2.new(1, -190, 0.22, 0)
+    mainFrame.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+    mainFrame.BackgroundTransparency = 0.15
+    mainFrame.BorderSizePixel = 0
+    mainFrame.Active = true
+    mainFrame.Parent = screenGui
+
+    local mainCorner = Instance.new("UICorner")
+    mainCorner.CornerRadius = UDim.new(0, 8)
+    mainCorner.Parent = mainFrame
+
+    -- Thanh tiêu đề kéo thả
+    local header = Instance.new("TextLabel")
+    header.Name = "DragHeader"
+    header.Size = UDim2.new(1, -28, 0, 26)
+    header.Position = UDim2.new(0, 6, 0, 2)
+    header.BackgroundTransparency = 1
+    header.Text = "⠿ FixLag: Loading..."
+    header.TextColor3 = Color3.fromRGB(235, 235, 235)
+    header.TextSize = 12
+    header.Font = Enum.Font.GothamBold
+    header.TextXAlignment = Enum.TextXAlignment.Left
+    header.Active = true
+    header.Parent = mainFrame
+    statusLabel = header
+
+    -- Nút thu gọn [-] / [+]
+    local minBtn = Instance.new("TextButton")
+    minBtn.Size = UDim2.new(0, 22, 0, 22)
+    minBtn.Position = UDim2.new(1, -25, 0, 4)
+    minBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
+    minBtn.Text = "-"
+    minBtn.TextColor3 = Color3.fromRGB(220, 220, 220)
+    minBtn.TextSize = 14
+    minBtn.Font = Enum.Font.GothamBold
+    minBtn.BorderSizePixel = 0
+    minBtn.Parent = mainFrame
+
+    local minCorner = Instance.new("UICorner")
+    minCorner.CornerRadius = UDim.new(0, 6)
+    minCorner.Parent = minBtn
+
+    -- Nút bật / tắt BillboardGui
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Name = "ToggleBillboardBtn"
+    toggleBtn.Size = UDim2.new(1, -12, 0, 32)
+    toggleBtn.Position = UDim2.new(0, 6, 0, 32)
+    toggleBtn.BorderSizePixel = 0
+    toggleBtn.TextSize = 12
+    toggleBtn.Font = Enum.Font.GothamSemibold
+    toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    toggleBtn.Parent = mainFrame
+    billboardBtn = toggleBtn
+
+    local btnCorner = Instance.new("UICorner")
+    btnCorner.CornerRadius = UDim.new(0, 6)
+    btnCorner.Parent = toggleBtn
+
+    local function updateButtonVisual()
+        if CONFIG.DisableBillboardGui then
+            toggleBtn.Text = "BillboardGui: OFF"
+            toggleBtn.BackgroundColor3 = Color3.fromRGB(170, 55, 55)
+        else
+            toggleBtn.Text = "BillboardGui: ON"
+            toggleBtn.BackgroundColor3 = Color3.fromRGB(46, 145, 85)
+        end
+    end
+    updateButtonVisual()
+
+    toggleBtn.MouseButton1Click:Connect(function()
+        CONFIG.DisableBillboardGui = not CONFIG.DisableBillboardGui
+        updateButtonVisual()
+        applyBillboardToggle()
+    end)
+
+    -- Thu gọn / mở rộng bảng
+    local minimized = false
+    minBtn.MouseButton1Click:Connect(function()
+        minimized = not minimized
+        toggleBtn.Visible = not minimized
+        mainFrame.Size = minimized and UDim2.new(0, 175, 0, 30) or UDim2.new(0, 175, 0, 70)
+        minBtn.Text = minimized and "+" or "-"
+    end)
+
+    -- Cho phép kéo bằng thanh tiêu đề (và cả khung nền)
+    makeDraggable(header, mainFrame)
+    makeDraggable(mainFrame, mainFrame)
+end
+
+-- Hiện thanh thông báo "Script FixLag Fully Success!" (có thể kéo nhẹ hoặc tự ẩn)
+local function showSuccessNotification()
+    if statusLabel then
+        statusLabel.Text = "⠿ FixLag: Success ✓"
+        statusLabel.TextColor3 = Color3.fromRGB(85, 230, 135)
+    end
+
+    if not fixLagGui or not fixLagGui.Parent then return end
+
+    local toast = Instance.new("TextLabel")
+    toast.Name = "SuccessNotify"
+    toast.Size = UDim2.new(0, 260, 0, 38)
+    toast.Position = UDim2.new(0.5, -130, 0, -50)
+    toast.BackgroundColor3 = Color3.fromRGB(22, 26, 24)
+    toast.BackgroundTransparency = 0.1
+    toast.BorderSizePixel = 0
+    toast.Text = "✓ Script FixLag Fully Success!"
+    toast.TextColor3 = Color3.fromRGB(90, 240, 140)
+    toast.TextSize = 14
+    toast.Font = Enum.Font.GothamBold
+    toast.Active = true
+    toast.Parent = fixLagGui
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 8)
+    corner.Parent = toast
+
+    makeDraggable(toast, toast)
+
+    -- Hiệu ứng trượt xuống thông báo rồi tự ẩn sau 4 giây
+    local slideIn = TweenService:Create(toast, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+        Position = UDim2.new(0.5, -130, 0, 18)
+    })
+    slideIn:Play()
+
+    task.delay(4, function()
+        if toast and toast.Parent then
+            local fadeOut = TweenService:Create(toast, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+                Position = UDim2.new(0.5, -130, 0, -50),
+                TextTransparency = 1,
+                BackgroundTransparency = 1
+            })
+            fadeOut:Play()
+            fadeOut.Completed:Wait()
+            if toast then toast:Destroy() end
+        end
+    end)
+end
+
+-- Quét theo batch (chia frame)
+local function scanContainer(container)
+    if not container then return end
+    local descendants = container:GetDescendants()
+    local startTime = os.clock()
+
+    for i = 1, #descendants do
+        processObject(descendants[i], false)
+        if (i % CONFIG.BatchSize == 0) or (os.clock() - startTime > 0.004) then
+            task.wait()
+            startTime = os.clock()
+        end
+    end
+end
+
+local function hookDescendantAdded(container)
+    if not container then return end
+    container.DescendantAdded:Connect(function(obj)
+        task.defer(processObject, obj, false)
+    end)
+end
+
+local function setupCharacter(character)
+    if not character then return end
+    task.defer(scanContainer, character)
+    character.ChildAdded:Connect(function(child)
+        task.defer(processObject, child, false)
+    end)
+end
+
+local function setupPlayer(player)
+    if player.Character then
+        setupCharacter(player.Character)
+    end
+    player.CharacterAdded:Connect(setupCharacter)
+end
+
+--// KHỞI CHẠY //--
+optimizeGraphics()
+
+for _, player in ipairs(Players:GetPlayers()) do
+    setupPlayer(player)
+end
+Players.PlayerAdded:Connect(setupPlayer)
+
+-- Gắn lắng nghe realtime ngay từ đầu để không sót object sinh ra trong lúc đang quét
+hookDescendantAdded(Lighting)
+hookDescendantAdded(SoundService)
+hookDescendantAdded(Workspace)
+
+task.spawn(function()
+    local localPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
+    local playerGui = localPlayer:FindFirstChildOfClass("PlayerGui") or localPlayer:WaitForChild("PlayerGui", 15)
+
+    if playerGui then
+        createUI(playerGui)
+        hookDescendantAdded(playerGui)
+    end
+
+    -- Quét lần đầu toàn bộ các nơi
+    scanContainer(Lighting)
+    scanContainer(SoundService)
+    scanContainer(Workspace)
+    if playerGui then
+        scanContainer(playerGui)
+    end
+
+    -- Quét xong -> Hiện thông báo "Script FixLag Fully Success!"
+    showSuccessNotification()
+
+    -- Bắt đầu vòng lặp Refresh tối ưu (không gọi lại GetDescendants)
+    while true do
+        task.wait(CONFIG.RefreshInterval)
+        optimizeGraphics()
+
+        local i = 1
+        local steps = 0
+        local startTime = os.clock()
+
+        while i <= #trackedObjects do
+            local obj = trackedObjects[i]
+            if not obj or not obj:IsDescendantOf(game) then
+                local last = #trackedObjects
+                trackedObjects[i] = trackedObjects[last]
+                trackedObjects[last] = nil
+                if obj then trackedSet[obj] = nil end
+            else
+                processObject(obj, true)
+                if not obj.Parent or not obj:IsDescendantOf(game) then
+                    local last = #trackedObjects
+                    trackedObjects[i] = trackedObjects[last]
+                    trackedObjects[last] = nil
+                    trackedSet[obj] = nil
+                else
+                    i += 1
+                end
+            end
+
+            steps += 1
+            if (steps % CONFIG.BatchSize == 0) or (os.clock() - startTime > 0.004) then
+                task.wait()
+                startTime = os.clock()
+            end
+        end
+    end
+end)
