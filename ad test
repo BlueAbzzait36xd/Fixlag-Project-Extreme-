@@ -1,16 +1,17 @@
---// CẤU HÌNH SCRIPT FIX LAG MOBILE (BẢN TỐI ƯU TỐC ĐỘ LOAD + DRAGGABLE UI) //--
+--// CẤU HÌNH SCRIPT FIX LAG MOBILE (AD TEST - FIX NPC COMBAT + NPC TOGGLE) //--
 local CONFIG = {
     -- Tối ưu Part & Vật thể
     GrayColor = Color3.fromRGB(128, 128, 128), -- Màu xám cho Part
     TurnPartsGray = true,                      -- Chuyển Part thành xám + SmoothPlastic
     FlattenSemiTransparent = true,             -- Ép vật thể bán trong suốt (kính mờ...) hết mờ để chống lag GPU
     SemiTransparentTarget = 0,                 -- 0 = đặc hoàn toàn (vẫn nhìn thấy để đi), 1 = ẩn hẳn
-    DeleteMovingParts = true,                  -- Move part = Delete (Xóa part di chuyển, trừ nhân vật/Tool)
+    DeleteMovingParts = true,                  -- Move part = Delete (Xóa part di chuyển, trừ Player/NPC/Tool)
     DeleteNonCollideParts = true,              -- Xóa Part tắt CanCollide (đi xuyên vật thể)
     KeepInteractiveParts = true,               -- Giữ lại Part tắt CanCollide nếu có nút bấm/cổng chạm/ghế
 
     -- Tối ưu Nhân vật, Hiệu ứng, Texture
-    RemoveAccessories = true,                  -- Xóa Accessory & quần áo Player
+    RemoveAccessories = true,                  -- Xóa Accessory & quần áo của Player (giữ nguyên cho NPC để không lỗi combat)
+    HideNPC = false,                           -- AUTO TẮT: Bật lên sẽ ẩn NPC (không khuyến khích vì mất NPC làm nhiệm vụ)
     DisableEffects = true,                     -- Tắt VFX, Highlight, Light, PostEffect (Enabled = false)
     HideTextures = true,                       -- Decal/Texture -> Transparency = 1, xóa SurfaceAppearance & TextureID
     RemoveSky = true,                          -- Xóa Skybox để tiết kiệm VRAM
@@ -47,8 +48,12 @@ local TweenService = game:GetService("TweenService")
 
 local trackedPositions = setmetatable({}, { __mode = "k" })
 local billboardOriginalState = setmetatable({}, { __mode = "k" })
+local npcOriginalTransparency = setmetatable({}, { __mode = "k" })
+local npcHiddenFlag = setmetatable({}, { __mode = "k" })
+
 local trackedProtected = setmetatable({}, { __mode = "k" })
 local trackedWhitelisted = setmetatable({}, { __mode = "k" })
+local trackedIsNPC = setmetatable({}, { __mode = "k" })
 
 local trackedObjects = {}
 local trackedSet = {}
@@ -69,12 +74,17 @@ local function setMeshTextureIDEmpty(obj) obj.TextureID = "" end
 local function setSpecialMeshTextureIdEmpty(obj) obj.TextureId = "" end
 local function enableUsePartColor(obj) obj.UsePartColor = true end
 
-local function addTracked(obj, prot, wl)
+local function addTracked(obj, prot, wl, isNPC)
     if not trackedSet[obj] then
         trackedSet[obj] = true
         trackedProtected[obj] = prot
         trackedWhitelisted[obj] = wl
+        trackedIsNPC[obj] = isNPC
         trackedObjects[#trackedObjects + 1] = obj
+    else
+        if prot then trackedProtected[obj] = true end
+        if wl then trackedWhitelisted[obj] = true end
+        if isNPC then trackedIsNPC[obj] = true end
     end
 end
 
@@ -89,7 +99,23 @@ local function matchesNameWhitelist(name)
     return false
 end
 
--- Chỉ dùng cho object sinh ra realtime (DescendantAdded)
+-- Nhận diện Model là Nhân vật (Player hoặc NPC/Quái/Boss)
+local function isCharacterOrNPCModel(model)
+    if not model or model.ClassName ~= "Model" then return false end
+    if model:FindFirstChildOfClass("Humanoid") ~= nil
+        or model:FindFirstChildOfClass("AnimationController") ~= nil
+        or model:FindFirstChild("HumanoidRootPart") ~= nil
+    then
+        return true
+    end
+    if model:FindFirstChild("Head") ~= nil
+        and (model:FindFirstChild("Torso") ~= nil or model:FindFirstChild("UpperTorso") ~= nil)
+    then
+        return true
+    end
+    return false
+end
+
 local function isWhitelistedRealtime(obj)
     if not hasWhitelist then return false end
     local current = obj
@@ -102,22 +128,32 @@ local function isWhitelistedRealtime(obj)
     return false
 end
 
-local function isProtectedRealtime(obj)
+-- Trả về: isProtected, isNPC
+local function getProtectionInfoRealtime(obj)
     local cam = Workspace.CurrentCamera
     if cam and obj:IsDescendantOf(cam) then
-        return true
+        return true, false
     end
+
+    local isProt = false
+    local isNPC = false
     local current = obj
+
     while current and current ~= Workspace do
         local cn = current.ClassName
         if cn == "Tool" or cn == "Camera" then
-            return true
-        elseif cn == "Model" and current:FindFirstChildOfClass("Humanoid") ~= nil then
-            return true
+            isProt = true
+        elseif cn == "Model" and isCharacterOrNPCModel(current) then
+            isProt = true
+            if Players:GetPlayerFromCharacter(current) == nil then
+                isNPC = true
+            end
+            break
         end
         current = current.Parent
     end
-    return false
+
+    return isProt, isNPC
 end
 
 -- Kiểm tra Part tương tác bằng FindFirstChildOfClass (không tạo bảng GetChildren)
@@ -163,13 +199,14 @@ local function optimizeGraphics()
 end
 
 --// BẢNG XỬ LÝ THEO CLASSNAME (O(1)) //--
-local function handleDestroyAccessory(obj)
-    if CONFIG.RemoveAccessories then
+local function handleDestroyAccessory(obj, _, _, _, isNPC)
+    -- Chỉ xóa phụ kiện/quần áo của Player, giữ nguyên của NPC để không lỗi combat
+    if CONFIG.RemoveAccessories and not isNPC then
         obj:Destroy()
     end
 end
 
-local function handleBillboard(obj, isRefresh, prot, wl)
+local function handleBillboard(obj, isRefresh, prot, wl, isNPC)
     if wl then return end
     if billboardOriginalState[obj] == nil then
         billboardOriginalState[obj] = obj.Enabled
@@ -177,51 +214,51 @@ local function handleBillboard(obj, isRefresh, prot, wl)
     if CONFIG.DisableBillboardGui then
         obj.Enabled = false
     end
-    if not isRefresh then addTracked(obj, prot, wl) end
+    if not isRefresh then addTracked(obj, prot, wl, isNPC) end
 end
 
-local function handleSurfaceGui(obj, isRefresh, prot, wl)
+local function handleSurfaceGui(obj, isRefresh, prot, wl, isNPC)
     if wl or not CONFIG.DisableSurfaceGui then return end
     obj.Enabled = false
-    if not isRefresh then addTracked(obj, prot, wl) end
+    if not isRefresh then addTracked(obj, prot, wl, isNPC) end
 end
 
-local function handleViewportFrame(obj, isRefresh, prot, wl)
+local function handleViewportFrame(obj, isRefresh, prot, wl, isNPC)
     if wl or not CONFIG.DisableViewportFrame then return end
     obj.Visible = false
-    if not isRefresh then addTracked(obj, prot, wl) end
+    if not isRefresh then addTracked(obj, prot, wl, isNPC) end
 end
 
-local function handleSoundEffect(obj, isRefresh, prot, wl)
+local function handleSoundEffect(obj, isRefresh, prot, wl, isNPC)
     if not CONFIG.DisableSoundEffects then return end
     obj.Enabled = false
-    if not isRefresh then addTracked(obj, prot, wl) end
+    if not isRefresh then addTracked(obj, prot, wl, isNPC) end
 end
 
-local function handleParticle(obj, isRefresh, prot, wl)
+local function handleParticle(obj, isRefresh, prot, wl, isNPC)
     if wl or not CONFIG.DisableEffects then return end
     obj.Enabled = false
     obj.Rate = 0
-    if not isRefresh then addTracked(obj, prot, wl) end
+    if not isRefresh then addTracked(obj, prot, wl, isNPC) end
 end
 
-local function handleToggleEffect(obj, isRefresh, prot, wl)
+local function handleToggleEffect(obj, isRefresh, prot, wl, isNPC)
     if wl or not CONFIG.DisableEffects then return end
     obj.Enabled = false
-    if not isRefresh then addTracked(obj, prot, wl) end
+    if not isRefresh then addTracked(obj, prot, wl, isNPC) end
 end
 
-local function handleExplosion(obj, isRefresh, prot, wl)
+local function handleExplosion(obj, isRefresh, prot, wl, isNPC)
     if wl or not CONFIG.DisableEffects then return end
     obj.Visible = false
-    if not isRefresh then addTracked(obj, prot, wl) end
+    if not isRefresh then addTracked(obj, prot, wl, isNPC) end
 end
 
-local function handleLight(obj, isRefresh, prot, wl)
+local function handleLight(obj, isRefresh, prot, wl, isNPC)
     if wl or not CONFIG.DisableEffects then return end
     obj.Enabled = false
     obj.Shadows = false
-    if not isRefresh then addTracked(obj, prot, wl) end
+    if not isRefresh then addTracked(obj, prot, wl, isNPC) end
 end
 
 local function handleDestroyEffect(obj, _, _, wl)
@@ -235,10 +272,10 @@ local function handleDestroySky(obj)
     end
 end
 
-local function handleDecalTexture(obj, isRefresh, prot, wl)
+local function handleDecalTexture(obj, isRefresh, prot, wl, isNPC)
     if wl or not CONFIG.HideTextures then return end
     obj.Transparency = 1
-    if not isRefresh then addTracked(obj, prot, wl) end
+    if not isRefresh then addTracked(obj, prot, wl, isNPC) end
 end
 
 local function handleSurfaceAppearance(obj, _, _, wl)
@@ -251,8 +288,19 @@ local function handleSpecialMesh(obj, _, _, wl)
     pcall(setSpecialMeshTextureIdEmpty, obj)
 end
 
-local function handleBasePart(obj, isRefresh, prot, wl)
-    -- Xóa Part tắt CanCollide (đi xuyên vật thể)
+local function handleBasePart(obj, isRefresh, prot, wl, isNPC)
+    -- Kiểm tra lại 1 lần nữa trước khi xóa để không bao giờ xóa nhầm NPC nếu Humanoid load chậm
+    if not prot and (CONFIG.DeleteNonCollideParts or CONFIG.DeleteMovingParts) and not wl then
+        local freshProt, freshNPC = getProtectionInfoRealtime(obj)
+        if freshProt then
+            prot = true
+            isNPC = freshNPC
+            trackedProtected[obj] = true
+            if freshNPC then trackedIsNPC[obj] = true end
+        end
+    end
+
+    -- Xóa Part tắt CanCollide (đi xuyên vật thể, KHÔNG xóa Player/NPC/Tool)
     if CONFIG.DeleteNonCollideParts and not prot and not wl then
         if obj.CanCollide == false then
             if not (CONFIG.KeepInteractiveParts and isInteractivePart(obj)) then
@@ -262,7 +310,7 @@ local function handleBasePart(obj, isRefresh, prot, wl)
         end
     end
 
-    -- Move part = Delete
+    -- Move part = Delete (KHÔNG xóa Player/NPC/Tool)
     if CONFIG.DeleteMovingParts and not prot and not wl then
         local savedPos = trackedPositions[obj]
         if not savedPos then
@@ -270,6 +318,20 @@ local function handleBasePart(obj, isRefresh, prot, wl)
         elseif (obj.Position - savedPos).Magnitude > 0.1 then
             obj:Destroy()
             return
+        end
+    end
+
+    -- Xử lý Ẩn / Hiện NPC khi bật nút HideNPC
+    if isNPC then
+        if npcOriginalTransparency[obj] == nil then
+            npcOriginalTransparency[obj] = obj.Transparency
+        end
+        if CONFIG.HideNPC then
+            obj.Transparency = 1
+            npcHiddenFlag[obj] = true
+        elseif npcHiddenFlag[obj] then
+            obj.Transparency = npcOriginalTransparency[obj] or 0
+            npcHiddenFlag[obj] = nil
         end
     end
 
@@ -301,7 +363,7 @@ local function handleBasePart(obj, isRefresh, prot, wl)
     end
 
     if not isRefresh then
-        addTracked(obj, prot, wl)
+        addTracked(obj, prot, wl, isNPC)
     end
 end
 
@@ -372,7 +434,7 @@ local CLASS_ACTION = {
     SpawnLocation = handleBasePart,
 }
 
--- Cập nhật trạng thái toàn bộ BillboardGui khi bấm nút bật/tắt
+-- Cập nhật trạng thái toàn bộ BillboardGui khi bấm nút
 local function applyBillboardToggle()
     for i = 1, #trackedObjects do
         local obj = trackedObjects[i]
@@ -385,6 +447,28 @@ local function applyBillboardToggle()
             else
                 local orig = billboardOriginalState[obj]
                 obj.Enabled = (orig ~= nil) and orig or true
+            end
+        end
+    end
+end
+
+-- Cập nhật ẩn/hiện toàn bộ NPC khi bấm nút HideNPC
+local function applyNPCToggle()
+    for i = 1, #trackedObjects do
+        local obj = trackedObjects[i]
+        if obj and obj.Parent and trackedIsNPC[obj] then
+            local action = CLASS_ACTION[obj.ClassName]
+            if action == handleBasePart then
+                if npcOriginalTransparency[obj] == nil then
+                    npcOriginalTransparency[obj] = obj.Transparency
+                end
+                if CONFIG.HideNPC then
+                    obj.Transparency = 1
+                    npcHiddenFlag[obj] = true
+                elseif npcHiddenFlag[obj] then
+                    obj.Transparency = npcOriginalTransparency[obj] or 0
+                    npcHiddenFlag[obj] = nil
+                end
             end
         end
     end
@@ -426,7 +510,49 @@ local function makeDraggable(dragHandle, targetFrame)
     end)
 end
 
--- Tạo Giao Diện Draggable + Nút bật tắt BillboardGui
+-- Hiện thông báo trượt ở trên màn hình
+local function showToast(text, textColor, bgColor, duration)
+    if not fixLagGui or not fixLagGui.Parent then return end
+
+    local toast = Instance.new("TextLabel")
+    toast.Size = UDim2.new(0, 300, 0, 38)
+    toast.Position = UDim2.new(0.5, -150, 0, -50)
+    toast.BackgroundColor3 = bgColor
+    toast.BackgroundTransparency = 0.08
+    toast.BorderSizePixel = 0
+    toast.Text = text
+    toast.TextColor3 = textColor
+    toast.TextSize = 13
+    toast.Font = Enum.Font.GothamBold
+    toast.TextWrapped = true
+    toast.Active = true
+    toast.Parent = fixLagGui
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 8)
+    corner.Parent = toast
+
+    makeDraggable(toast, toast)
+
+    TweenService:Create(toast, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+        Position = UDim2.new(0.5, -150, 0, 18)
+    }):Play()
+
+    task.delay(duration or 3.5, function()
+        if toast and toast.Parent then
+            local fadeOut = TweenService:Create(toast, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+                Position = UDim2.new(0.5, -150, 0, -50),
+                TextTransparency = 1,
+                BackgroundTransparency = 1
+            })
+            fadeOut:Play()
+            fadeOut.Completed:Wait()
+            if toast then toast:Destroy() end
+        end
+    end)
+end
+
+-- Tạo Giao Diện Draggable + Nút BillboardGui + Nút Ẩn NPC (Auto tắt + Cảnh báo đỏ)
 local function createUI(playerGui)
     local old = playerGui:FindFirstChild("FixLagControlUI")
     if old then old:Destroy() end
@@ -441,8 +567,8 @@ local function createUI(playerGui)
 
     local mainFrame = Instance.new("Frame")
     mainFrame.Name = "MainPanel"
-    mainFrame.Size = UDim2.new(0, 175, 0, 70)
-    mainFrame.Position = UDim2.new(1, -190, 0.22, 0)
+    mainFrame.Size = UDim2.new(0, 190, 0, 122)
+    mainFrame.Position = UDim2.new(1, -205, 0.22, 0)
     mainFrame.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
     mainFrame.BackgroundTransparency = 0.15
     mainFrame.BorderSizePixel = 0
@@ -455,7 +581,7 @@ local function createUI(playerGui)
 
     local header = Instance.new("TextLabel")
     header.Name = "DragHeader"
-    header.Size = UDim2.new(1, -28, 0, 26)
+    header.Size = UDim2.new(1, -30, 0, 26)
     header.Position = UDim2.new(0, 6, 0, 2)
     header.BackgroundTransparency = 1
     header.Text = "⠿ FixLag: Loading..."
@@ -482,10 +608,11 @@ local function createUI(playerGui)
     minCorner.CornerRadius = UDim.new(0, 6)
     minCorner.Parent = minBtn
 
+    -- Nút 1: Bật/Tắt BillboardGui
     local toggleBtn = Instance.new("TextButton")
     toggleBtn.Name = "ToggleBillboardBtn"
-    toggleBtn.Size = UDim2.new(1, -12, 0, 32)
-    toggleBtn.Position = UDim2.new(0, 6, 0, 32)
+    toggleBtn.Size = UDim2.new(1, -12, 0, 30)
+    toggleBtn.Position = UDim2.new(0, 6, 0, 30)
     toggleBtn.BorderSizePixel = 0
     toggleBtn.TextSize = 12
     toggleBtn.Font = Enum.Font.GothamSemibold
@@ -496,7 +623,34 @@ local function createUI(playerGui)
     btnCorner.CornerRadius = UDim.new(0, 6)
     btnCorner.Parent = toggleBtn
 
-    local function updateButtonVisual()
+    -- Nút 2: Bật/Tắt Ẩn NPC (Auto tắt)
+    local npcBtn = Instance.new("TextButton")
+    npcBtn.Name = "ToggleHideNPCBtn"
+    npcBtn.Size = UDim2.new(1, -12, 0, 30)
+    npcBtn.Position = UDim2.new(0, 6, 0, 64)
+    npcBtn.BorderSizePixel = 0
+    npcBtn.TextSize = 12
+    npcBtn.Font = Enum.Font.GothamSemibold
+    npcBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    npcBtn.Parent = mainFrame
+
+    local npcCorner = Instance.new("UICorner")
+    npcCorner.CornerRadius = UDim.new(0, 6)
+    npcCorner.Parent = npcBtn
+
+    -- Dòng cảnh báo đỏ dưới nút Ẩn NPC
+    local warnLabel = Instance.new("TextLabel")
+    warnLabel.Name = "NPCWarning"
+    warnLabel.Size = UDim2.new(1, -12, 0, 20)
+    warnLabel.Position = UDim2.new(0, 6, 0, 97)
+    warnLabel.BackgroundTransparency = 1
+    warnLabel.Text = "⚠ Ko khuyến khích bật (Mất NPC làm NV)"
+    warnLabel.TextColor3 = Color3.fromRGB(255, 85, 85)
+    warnLabel.TextSize = 9.5
+    warnLabel.Font = Enum.Font.GothamBold
+    warnLabel.Parent = mainFrame
+
+    local function updateBillboardVisual()
         if CONFIG.DisableBillboardGui then
             toggleBtn.Text = "BillboardGui: OFF"
             toggleBtn.BackgroundColor3 = Color3.fromRGB(170, 55, 55)
@@ -505,19 +659,42 @@ local function createUI(playerGui)
             toggleBtn.BackgroundColor3 = Color3.fromRGB(46, 145, 85)
         end
     end
-    updateButtonVisual()
+
+    local function updateNPCVisual()
+        if CONFIG.HideNPC then
+            npcBtn.Text = "Ẩn NPC: ON (Cảnh báo!)"
+            npcBtn.BackgroundColor3 = Color3.fromRGB(195, 45, 45)
+        else
+            npcBtn.Text = "Ẩn NPC: OFF (Mặc định)"
+            npcBtn.BackgroundColor3 = Color3.fromRGB(58, 62, 72)
+        end
+    end
+
+    updateBillboardVisual()
+    updateNPCVisual()
 
     toggleBtn.MouseButton1Click:Connect(function()
         CONFIG.DisableBillboardGui = not CONFIG.DisableBillboardGui
-        updateButtonVisual()
+        updateBillboardVisual()
         applyBillboardToggle()
+    end)
+
+    npcBtn.MouseButton1Click:Connect(function()
+        CONFIG.HideNPC = not CONFIG.HideNPC
+        updateNPCVisual()
+        applyNPCToggle()
+        if CONFIG.HideNPC then
+            showToast("⚠ Cảnh báo: Không khuyến khích bật Ẩn NPC!", Color3.fromRGB(255, 95, 95), Color3.fromRGB(40, 18, 18), 3.5)
+        end
     end)
 
     local minimized = false
     minBtn.MouseButton1Click:Connect(function()
         minimized = not minimized
         toggleBtn.Visible = not minimized
-        mainFrame.Size = minimized and UDim2.new(0, 175, 0, 30) or UDim2.new(0, 175, 0, 70)
+        npcBtn.Visible = not minimized
+        warnLabel.Visible = not minimized
+        mainFrame.Size = minimized and UDim2.new(0, 190, 0, 30) or UDim2.new(0, 190, 0, 122)
         minBtn.Text = minimized and "+" or "-"
     end)
 
@@ -525,61 +702,22 @@ local function createUI(playerGui)
     makeDraggable(mainFrame, mainFrame)
 end
 
--- Hiện thông báo "Script FixLag Fully Success!"
 local function showSuccessNotification()
     if statusLabel then
         statusLabel.Text = "⠿ FixLag: Success ✓"
         statusLabel.TextColor3 = Color3.fromRGB(85, 230, 135)
     end
-
-    if not fixLagGui or not fixLagGui.Parent then return end
-
-    local toast = Instance.new("TextLabel")
-    toast.Name = "SuccessNotify"
-    toast.Size = UDim2.new(0, 260, 0, 38)
-    toast.Position = UDim2.new(0.5, -130, 0, -50)
-    toast.BackgroundColor3 = Color3.fromRGB(22, 26, 24)
-    toast.BackgroundTransparency = 0.1
-    toast.BorderSizePixel = 0
-    toast.Text = "✓ Script FixLag Fully Success!"
-    toast.TextColor3 = Color3.fromRGB(90, 240, 140)
-    toast.TextSize = 14
-    toast.Font = Enum.Font.GothamBold
-    toast.Active = true
-    toast.Parent = fixLagGui
-
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 8)
-    corner.Parent = toast
-
-    makeDraggable(toast, toast)
-
-    local slideIn = TweenService:Create(toast, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-        Position = UDim2.new(0.5, -130, 0, 18)
-    })
-    slideIn:Play()
-
-    task.delay(4, function()
-        if toast and toast.Parent then
-            local fadeOut = TweenService:Create(toast, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-                Position = UDim2.new(0.5, -130, 0, -50),
-                TextTransparency = 1,
-                BackgroundTransparency = 1
-            })
-            fadeOut:Play()
-            fadeOut.Completed:Wait()
-            if toast then toast:Destroy() end
-        end
-    end)
+    showToast("✓ Script FixLag Fully Success!", Color3.fromRGB(90, 240, 140), Color3.fromRGB(22, 26, 24), 4)
 end
 
--- Quét Top-Down (từ trên xuống bằng stack, tốc độ cao gấp nhiều lần GetDescendants)
-local function scanTopDown(root, baseProt, baseWL)
+-- Quét Top-Down (từ trên xuống bằng stack)
+local function scanTopDown(root, baseProt, baseWL, baseIsNPC)
     if not root or root == fixLagGui then return end
 
     local stackInst = {}
     local stackProt = {}
     local stackWL = {}
+    local stackNPC = {}
     local top = 0
 
     local rootChildren = root:GetChildren()
@@ -588,6 +726,7 @@ local function scanTopDown(root, baseProt, baseWL)
         stackInst[top] = rootChildren[i]
         stackProt[top] = baseProt
         stackWL[top] = baseWL
+        stackNPC[top] = baseIsNPC
     end
 
     local steps = 0
@@ -599,18 +738,21 @@ local function scanTopDown(root, baseProt, baseWL)
         local inst = stackInst[top]
         local prot = stackProt[top]
         local wl = stackWL[top]
+        local isNPC = stackNPC[top]
         stackInst[top] = nil
         top -= 1
 
         if inst and inst.Parent and inst ~= fixLagGui then
             local cn = inst.ClassName
 
-            -- Kiểm tra bảo vệ & whitelist 1 lần ngay tại cha rồi truyền xuống con
             if not prot then
                 if cn == "Tool" or cn == "Camera" then
                     prot = true
-                elseif cn == "Model" and inst:FindFirstChildOfClass("Humanoid") ~= nil then
+                elseif cn == "Model" and isCharacterOrNPCModel(inst) then
                     prot = true
+                    if Players:GetPlayerFromCharacter(inst) == nil then
+                        isNPC = true
+                    end
                 end
             end
 
@@ -620,10 +762,9 @@ local function scanTopDown(root, baseProt, baseWL)
 
             local action = CLASS_ACTION[cn]
             if action then
-                action(inst, false, prot, wl)
+                action(inst, false, prot, wl, isNPC)
             end
 
-            -- Nếu object không bị xóa thì mới quét tiếp con bên trong
             if inst.Parent then
                 local children = inst:GetChildren()
                 for i = 1, #children do
@@ -631,6 +772,7 @@ local function scanTopDown(root, baseProt, baseWL)
                     stackInst[top] = children[i]
                     stackProt[top] = prot
                     stackWL[top] = wl
+                    stackNPC[top] = isNPC
                 end
             end
         end
@@ -643,7 +785,7 @@ local function scanTopDown(root, baseProt, baseWL)
     end
 end
 
--- Xử lý nhanh object mới spawn realtime (O(1) kiểm tra ClassName trước)
+-- Xử lý nhanh object mới spawn realtime
 local function processRealtime(obj)
     if not obj or not obj.Parent then return end
     if fixLagGui and (obj == fixLagGui or obj:IsDescendantOf(fixLagGui)) then return end
@@ -651,9 +793,9 @@ local function processRealtime(obj)
     local action = CLASS_ACTION[obj.ClassName]
     if not action then return end
 
-    local prot = isProtectedRealtime(obj)
+    local prot, isNPC = getProtectionInfoRealtime(obj)
     local wl = isWhitelistedRealtime(obj)
-    action(obj, false, prot, wl)
+    action(obj, false, prot, wl, isNPC)
 end
 
 local function hookDescendantAdded(container)
@@ -665,7 +807,7 @@ end
 
 local function setupCharacter(character)
     if not character then return end
-    task.defer(scanTopDown, character, true, false)
+    task.defer(scanTopDown, character, true, false, false)
 end
 
 local function setupPlayer(player)
@@ -696,18 +838,15 @@ task.spawn(function()
         hookDescendantAdded(playerGui)
     end
 
-    -- Quét lần đầu tốc độ cao (Top-Down)
-    scanTopDown(Lighting, false, false)
-    scanTopDown(SoundService, false, false)
-    scanTopDown(Workspace, false, false)
+    scanTopDown(Lighting, false, false, false)
+    scanTopDown(SoundService, false, false, false)
+    scanTopDown(Workspace, false, false, false)
     if playerGui then
-        scanTopDown(playerGui, true, false)
+        scanTopDown(playerGui, true, false, false)
     end
 
-    -- Hiện thông báo hoàn tất
     showSuccessNotification()
 
-    -- Vòng lặp Refresh nhẹ giữ FPS ổn định khi chơi
     while true do
         task.wait(CONFIG.RefreshInterval)
         optimizeGraphics()
@@ -726,7 +865,13 @@ task.spawn(function()
             else
                 local action = CLASS_ACTION[obj.ClassName]
                 if action then
-                    action(obj, true, trackedProtected[obj] == true, trackedWhitelisted[obj] == true)
+                    action(
+                        obj,
+                        true,
+                        trackedProtected[obj] == true,
+                        trackedWhitelisted[obj] == true,
+                        trackedIsNPC[obj] == true
+                    )
                 end
 
                 if not obj.Parent or not obj:IsDescendantOf(game) then
