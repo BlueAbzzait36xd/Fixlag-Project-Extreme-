@@ -8,13 +8,6 @@ while not player do
     player = Players.LocalPlayer
 end
 
--- Danh sách Username Admin (viết thường)
-local ADMIN_USERS = {
-    ["abzzmpp"] = true,
-    ["aitdz01"] = true,
-    ["me0slap0you"] = true,
-}
-
 local TEST_URL = "https://raw.githubusercontent.com/BlueAbzzait36xd/Fixlag-Project-Extreme-/refs/heads/main/ad%20test"
 local RELEASE_URL = "https://raw.githubusercontent.com/BlueAbzzait36xd/Fixlag-Project-Extreme-/refs/heads/main/fixlag%20extreme"
 
@@ -72,19 +65,19 @@ local function makeDraggable(dragHandle, targetFrame)
     end)
 end
 
--- Giao diện chọn bản chạy dành riêng cho Admin
-local function showAdminSelector()
+-- Giao diện chọn bản chạy cho tất cả mọi người
+local function showVersionSelector()
     local playerGui = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui", 15)
     if not playerGui then
         runScript(TEST_URL)
         return
     end
 
-    local old = playerGui:FindFirstChild("FixLagAdminSelector")
+    local old = playerGui:FindFirstChild("FixLagVersionSelector")
     if old then old:Destroy() end
 
     local screenGui = Instance.new("ScreenGui")
-    screenGui.Name = "FixLagAdminSelector"
+    screenGui.Name = "FixLagVersionSelector"
     screenGui.ResetOnSpawn = false
     screenGui.IgnoreGuiInset = true
     screenGui.DisplayOrder = 1000
@@ -108,7 +101,7 @@ local function showAdminSelector()
     title.Size = UDim2.new(1, -36, 0, 32)
     title.Position = UDim2.new(0, 10, 0, 4)
     title.BackgroundTransparency = 1
-    title.Text = "⠿ Admin: " .. player.Name
+    title.Text = "⠿ Chọn bản FixLag"
     title.TextColor3 = Color3.fromRGB(240, 240, 240)
     title.TextSize = 13
     title.Font = Enum.Font.GothamBold
@@ -131,13 +124,13 @@ local function showAdminSelector()
     closeCorner.CornerRadius = UDim.new(0, 6)
     closeCorner.Parent = closeBtn
 
-    -- Nút 1: Chạy Admin Test
+    -- Nút 1: Chạy bản Test
     local testBtn = Instance.new("TextButton")
     testBtn.Size = UDim2.new(1, -20, 0, 40)
     testBtn.Position = UDim2.new(0, 10, 0, 42)
     testBtn.BackgroundColor3 = Color3.fromRGB(65, 115, 220)
     testBtn.BorderSizePixel = 0
-    testBtn.Text = "▶ Chạy Admin Test"
+    testBtn.Text = "▶ Chạy bản Test (Mới)"
     testBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
     testBtn.TextSize = 13
     testBtn.Font = Enum.Font.GothamSemibold
@@ -147,13 +140,13 @@ local function showAdminSelector()
     testCorner.CornerRadius = UDim.new(0, 8)
     testCorner.Parent = testBtn
 
-    -- Nút 2: Chạy Release
+    -- Nút 2: Chạy bản Release
     local releaseBtn = Instance.new("TextButton")
     releaseBtn.Size = UDim2.new(1, -20, 0, 40)
     releaseBtn.Position = UDim2.new(0, 10, 0, 90)
     releaseBtn.BackgroundColor3 = Color3.fromRGB(46, 145, 85)
     releaseBtn.BorderSizePixel = 0
-    releaseBtn.Text = "▶ Chạy Release"
+    releaseBtn.Text = "▶ Chạy bản Release"
     releaseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
     releaseBtn.TextSize = 13
     releaseBtn.Font = Enum.Font.GothamSemibold
@@ -189,10 +182,5 @@ local function showAdminSelector()
     makeDraggable(frame, frame)
 end
 
---// KIỂM TRA QUYỀN VÀ CHẠY //--
-local isAdmin = ADMIN_USERS[string.lower(player.Name)] == true
-if isAdmin then
-    showAdminSelector()
-else
-    runScript(RELEASE_URL)
-end
+--// HIỆN BẢNG CHỌN CHO TẤT CẢ NGƯỜI CHƠI //--
+showVersionSelector()
