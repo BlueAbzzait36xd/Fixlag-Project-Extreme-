@@ -1,18 +1,22 @@
---// CẤU HÌNH SCRIPT FIX LAG MOBILE (AD TEST - FIX NPC COMBAT + NPC TOGGLE) //--
+--// CẤU HÌNH SCRIPT FIX LAG MOBILE (AD TEST - CHỌN XÓA VFX/XUYÊN + CHẶN EMIT) //--
 local CONFIG = {
     -- Tối ưu Part & Vật thể
     GrayColor = Color3.fromRGB(128, 128, 128), -- Màu xám cho Part
     TurnPartsGray = true,                      -- Chuyển Part thành xám + SmoothPlastic
     FlattenSemiTransparent = true,             -- Ép vật thể bán trong suốt (kính mờ...) hết mờ để chống lag GPU
     SemiTransparentTarget = 0,                 -- 0 = đặc hoàn toàn (vẫn nhìn thấy để đi), 1 = ẩn hẳn
-    DeleteMovingParts = true,                  -- Move part = Delete (Xóa part di chuyển, trừ Player/NPC/Tool)
-    DeleteNonCollideParts = true,              -- Xóa Part tắt CanCollide (đi xuyên vật thể)
-    KeepInteractiveParts = true,               -- Giữ lại Part tắt CanCollide nếu có nút bấm/cổng chạm/ghế
+
+    -- Chế độ xóa Part (có nút bật/tắt trực tiếp trên màn hình)
+    AggressiveDeleteParts = false,             -- Mặc định OFF để giữ Speed. Bật ON sẽ xóa sạch cả Part VFX / Part chưa neo
+    DeleteMovingParts = false,                 -- Xóa part di chuyển ở map ngoài (không khuyến khích bật cho Blox Fruits)
+    DeleteNonCollideParts = true,              -- Xóa Part tắt CanCollide
+    DeleteOnlyAnchoredNonCollide = true,       -- Khi Aggressive = OFF: chỉ xóa Part đứng yên (Anchored = true)
+    KeepInteractiveParts = true,               -- Giữ lại Part có nút bấm/cổng chạm/ghế/thuyền
 
     -- Tối ưu Nhân vật, Hiệu ứng, Texture
     RemoveAccessories = true,                  -- Xóa Accessory & quần áo của Player (giữ nguyên cho NPC để không lỗi combat)
     HideNPC = false,                           -- AUTO TẮT: Bật lên sẽ ẩn NPC (không khuyến khích vì mất NPC làm nhiệm vụ)
-    DisableEffects = true,                     -- Tắt VFX, Highlight, Light, PostEffect (Enabled = false)
+    DisableEffects = true,                     -- Tắt VFX (kể cả Emit), Highlight, Light, PostEffect
     HideTextures = true,                       -- Decal/Texture -> Transparency = 1, xóa SurfaceAppearance & TextureID
     RemoveSky = true,                          -- Xóa Skybox để tiết kiệm VRAM
     DisableSoundEffects = true,                -- Tắt DSP SoundEffect (Reverb, Echo...) & AmbientReverb
@@ -31,12 +35,30 @@ local CONFIG = {
     RefreshBatchSize = 500,                    -- Lúc Refresh: nhẹ nhàng để giữ FPS mượt khi chơi
     RefreshFrameBudget = 0.004,                -- Lúc Refresh: tối đa 4ms mỗi frame
 
-    -- Whitelist từ khóa tên object quan trọng (VD: cảnh báo skill boss, thanh máu...)
+    -- Whitelist từ khóa tên object quan trọng (VD: cảnh báo skill boss...)
     WhitelistKeywords = {
         -- "bosswarning",
         -- "indicator",
         -- "telegraph",
     }
+}
+
+-- Thư mục gameplay luôn được bảo vệ (KHÔNG BAO GIỜ xóa Part bên trong)
+local ALWAYS_PROTECTED_CONTAINERS = {
+    ["boats"] = true,
+    ["vehicles"] = true,
+    ["ships"] = true,
+    ["seabeasts"] = true,
+    ["enemies"] = true,
+    ["characters"] = true,
+    ["fruits"] = true,
+}
+
+-- Thư mục chứa nhiều Part VFX (chỉ xóa Part bên trong khi bật nút Xóa VFX/Xuyên: ON)
+local VFX_CONTAINERS = {
+    ["_worldorigin"] = true,
+    ["effects"] = true,
+    ["vfx"] = true,
 }
 
 local Players = game:GetService("Players")
@@ -46,6 +68,9 @@ local SoundService = game:GetService("SoundService")
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 
+local INVISIBLE_SEQ = NumberSequence.new(1)
+local ZERO_LIFETIME = NumberRange.new(0)
+
 local trackedPositions = setmetatable({}, { __mode = "k" })
 local billboardOriginalState = setmetatable({}, { __mode = "k" })
 local npcOriginalTransparency = setmetatable({}, { __mode = "k" })
@@ -54,6 +79,7 @@ local npcHiddenFlag = setmetatable({}, { __mode = "k" })
 local trackedProtected = setmetatable({}, { __mode = "k" })
 local trackedWhitelisted = setmetatable({}, { __mode = "k" })
 local trackedIsNPC = setmetatable({}, { __mode = "k" })
+local trackedInVFX = setmetatable({}, { __mode = "k" })
 
 local trackedObjects = {}
 local trackedSet = {}
@@ -61,30 +87,30 @@ local trackedSet = {}
 local fixLagGui = nil
 local statusLabel = nil
 
--- Tiền xử lý Whitelist thành chữ thường 1 lần duy nhất
 local lowerKeywords = {}
 for i = 1, #CONFIG.WhitelistKeywords do
     lowerKeywords[i] = string.lower(CONFIG.WhitelistKeywords[i])
 end
 local hasWhitelist = (#lowerKeywords > 0)
 
--- Các hàm bọc sẵn ngoài vòng lặp (không tạo closure rác trong RAM)
 local function setQualityLow() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end
 local function setMeshTextureIDEmpty(obj) obj.TextureID = "" end
 local function setSpecialMeshTextureIdEmpty(obj) obj.TextureId = "" end
 local function enableUsePartColor(obj) obj.UsePartColor = true end
 
-local function addTracked(obj, prot, wl, isNPC)
+local function addTracked(obj, prot, wl, isNPC, inVFX)
     if not trackedSet[obj] then
         trackedSet[obj] = true
         trackedProtected[obj] = prot
         trackedWhitelisted[obj] = wl
         trackedIsNPC[obj] = isNPC
+        trackedInVFX[obj] = inVFX
         trackedObjects[#trackedObjects + 1] = obj
     else
         if prot then trackedProtected[obj] = true end
         if wl then trackedWhitelisted[obj] = true end
         if isNPC then trackedIsNPC[obj] = true end
+        if inVFX then trackedInVFX[obj] = true end
     end
 end
 
@@ -99,7 +125,6 @@ local function matchesNameWhitelist(name)
     return false
 end
 
--- Nhận diện Model là Nhân vật (Player hoặc NPC/Quái/Boss)
 local function isCharacterOrNPCModel(model)
     if not model or model.ClassName ~= "Model" then return false end
     if model:FindFirstChildOfClass("Humanoid") ~= nil
@@ -116,6 +141,10 @@ local function isCharacterOrNPCModel(model)
     return false
 end
 
+local function isVehicleModel(model)
+    return model and model.ClassName == "Model" and model:FindFirstChildOfClass("VehicleSeat") ~= nil
+end
+
 local function isWhitelistedRealtime(obj)
     if not hasWhitelist then return false end
     local current = obj
@@ -128,35 +157,49 @@ local function isWhitelistedRealtime(obj)
     return false
 end
 
--- Trả về: isProtected, isNPC
+-- Trả về: isProtected, isNPC, inVFXFolder
 local function getProtectionInfoRealtime(obj)
     local cam = Workspace.CurrentCamera
     if cam and obj:IsDescendantOf(cam) then
-        return true, false
+        return true, false, false
     end
 
     local isProt = false
     local isNPC = false
+    local inVFX = false
     local current = obj
 
     while current and current ~= Workspace do
         local cn = current.ClassName
         if cn == "Tool" or cn == "Camera" then
             isProt = true
-        elseif cn == "Model" and isCharacterOrNPCModel(current) then
-            isProt = true
-            if Players:GetPlayerFromCharacter(current) == nil then
-                isNPC = true
+        elseif cn == "Folder" or cn == "Model" then
+            local lowerName = string.lower(current.Name)
+            if ALWAYS_PROTECTED_CONTAINERS[lowerName] then
+                isProt = true
+            elseif VFX_CONTAINERS[lowerName] then
+                inVFX = true
             end
-            break
         end
+
+        if cn == "Model" then
+            if isCharacterOrNPCModel(current) then
+                isProt = true
+                if Players:GetPlayerFromCharacter(current) == nil then
+                    isNPC = true
+                end
+                break
+            elseif isVehicleModel(current) then
+                isProt = true
+            end
+        end
+
         current = current.Parent
     end
 
-    return isProt, isNPC
+    return isProt, isNPC, inVFX
 end
 
--- Kiểm tra Part tương tác bằng FindFirstChildOfClass (không tạo bảng GetChildren)
 local function isInteractivePart(obj)
     local cn = obj.ClassName
     if cn == "Seat" or cn == "VehicleSeat" or cn == "SpawnLocation" then
@@ -167,7 +210,6 @@ local function isInteractivePart(obj)
         or obj:FindFirstChildOfClass("ClickDetector") ~= nil
 end
 
--- Tối ưu Graphic = 1, Lighting, Nước Terrain và SoundService
 local function optimizeGraphics()
     if CONFIG.LowerGraphics then
         pcall(setQualityLow)
@@ -200,13 +242,12 @@ end
 
 --// BẢNG XỬ LÝ THEO CLASSNAME (O(1)) //--
 local function handleDestroyAccessory(obj, _, _, _, isNPC)
-    -- Chỉ xóa phụ kiện/quần áo của Player, giữ nguyên của NPC để không lỗi combat
     if CONFIG.RemoveAccessories and not isNPC then
         obj:Destroy()
     end
 end
 
-local function handleBillboard(obj, isRefresh, prot, wl, isNPC)
+local function handleBillboard(obj, isRefresh, prot, wl, isNPC, inVFX)
     if wl then return end
     if billboardOriginalState[obj] == nil then
         billboardOriginalState[obj] = obj.Enabled
@@ -214,51 +255,58 @@ local function handleBillboard(obj, isRefresh, prot, wl, isNPC)
     if CONFIG.DisableBillboardGui then
         obj.Enabled = false
     end
-    if not isRefresh then addTracked(obj, prot, wl, isNPC) end
+    if not isRefresh then addTracked(obj, prot, wl, isNPC, inVFX) end
 end
 
-local function handleSurfaceGui(obj, isRefresh, prot, wl, isNPC)
+local function handleSurfaceGui(obj, isRefresh, prot, wl, isNPC, inVFX)
     if wl or not CONFIG.DisableSurfaceGui then return end
     obj.Enabled = false
-    if not isRefresh then addTracked(obj, prot, wl, isNPC) end
+    if not isRefresh then addTracked(obj, prot, wl, isNPC, inVFX) end
 end
 
-local function handleViewportFrame(obj, isRefresh, prot, wl, isNPC)
+local function handleViewportFrame(obj, isRefresh, prot, wl, isNPC, inVFX)
     if wl or not CONFIG.DisableViewportFrame then return end
     obj.Visible = false
-    if not isRefresh then addTracked(obj, prot, wl, isNPC) end
+    if not isRefresh then addTracked(obj, prot, wl, isNPC, inVFX) end
 end
 
-local function handleSoundEffect(obj, isRefresh, prot, wl, isNPC)
+local function handleSoundEffect(obj, isRefresh, prot, wl, isNPC, inVFX)
     if not CONFIG.DisableSoundEffects then return end
     obj.Enabled = false
-    if not isRefresh then addTracked(obj, prot, wl, isNPC) end
+    if not isRefresh then addTracked(obj, prot, wl, isNPC, inVFX) end
 end
 
-local function handleParticle(obj, isRefresh, prot, wl, isNPC)
+-- Tắt triệt để ParticleEmitter (kể cả khi game gọi hàm :Emit())
+local function handleParticle(obj, isRefresh, prot, wl, isNPC, inVFX)
     if wl or not CONFIG.DisableEffects then return end
     obj.Enabled = false
     obj.Rate = 0
-    if not isRefresh then addTracked(obj, prot, wl, isNPC) end
+    obj.Transparency = INVISIBLE_SEQ
+    obj.Lifetime = ZERO_LIFETIME
+    if not isRefresh then addTracked(obj, prot, wl, isNPC, inVFX) end
 end
 
-local function handleToggleEffect(obj, isRefresh, prot, wl, isNPC)
+local function handleToggleEffect(obj, isRefresh, prot, wl, isNPC, inVFX)
     if wl or not CONFIG.DisableEffects then return end
     obj.Enabled = false
-    if not isRefresh then addTracked(obj, prot, wl, isNPC) end
+    local cn = obj.ClassName
+    if cn == "Trail" or cn == "Beam" then
+        obj.Transparency = INVISIBLE_SEQ
+    end
+    if not isRefresh then addTracked(obj, prot, wl, isNPC, inVFX) end
 end
 
-local function handleExplosion(obj, isRefresh, prot, wl, isNPC)
+local function handleExplosion(obj, isRefresh, prot, wl, isNPC, inVFX)
     if wl or not CONFIG.DisableEffects then return end
     obj.Visible = false
-    if not isRefresh then addTracked(obj, prot, wl, isNPC) end
+    if not isRefresh then addTracked(obj, prot, wl, isNPC, inVFX) end
 end
 
-local function handleLight(obj, isRefresh, prot, wl, isNPC)
+local function handleLight(obj, isRefresh, prot, wl, isNPC, inVFX)
     if wl or not CONFIG.DisableEffects then return end
     obj.Enabled = false
     obj.Shadows = false
-    if not isRefresh then addTracked(obj, prot, wl, isNPC) end
+    if not isRefresh then addTracked(obj, prot, wl, isNPC, inVFX) end
 end
 
 local function handleDestroyEffect(obj, _, _, wl)
@@ -272,10 +320,10 @@ local function handleDestroySky(obj)
     end
 end
 
-local function handleDecalTexture(obj, isRefresh, prot, wl, isNPC)
+local function handleDecalTexture(obj, isRefresh, prot, wl, isNPC, inVFX)
     if wl or not CONFIG.HideTextures then return end
     obj.Transparency = 1
-    if not isRefresh then addTracked(obj, prot, wl, isNPC) end
+    if not isRefresh then addTracked(obj, prot, wl, isNPC, inVFX) end
 end
 
 local function handleSurfaceAppearance(obj, _, _, wl)
@@ -288,36 +336,48 @@ local function handleSpecialMesh(obj, _, _, wl)
     pcall(setSpecialMeshTextureIdEmpty, obj)
 end
 
-local function handleBasePart(obj, isRefresh, prot, wl, isNPC)
-    -- Kiểm tra lại 1 lần nữa trước khi xóa để không bao giờ xóa nhầm NPC nếu Humanoid load chậm
-    if not prot and (CONFIG.DeleteNonCollideParts or CONFIG.DeleteMovingParts) and not wl then
-        local freshProt, freshNPC = getProtectionInfoRealtime(obj)
+local function handleBasePart(obj, isRefresh, prot, wl, isNPC, inVFX)
+    -- Kiểm tra lại nếu chưa bảo vệ để tránh xóa nhầm NPC/Thuyền
+    if not prot and (CONFIG.DeleteNonCollideParts or CONFIG.DeleteMovingParts or CONFIG.AggressiveDeleteParts) and not wl then
+        local freshProt, freshNPC, freshVFX = getProtectionInfoRealtime(obj)
         if freshProt then
             prot = true
             isNPC = freshNPC
             trackedProtected[obj] = true
             if freshNPC then trackedIsNPC[obj] = true end
         end
+        if freshVFX then
+            inVFX = true
+            trackedInVFX[obj] = true
+        end
     end
 
-    -- Xóa Part tắt CanCollide (đi xuyên vật thể, KHÔNG xóa Player/NPC/Tool)
-    if CONFIG.DeleteNonCollideParts and not prot and not wl then
+    local aggressive = CONFIG.AggressiveDeleteParts
+    local canDeleteScope = (not prot) and (not wl) and (aggressive or not inVFX)
+
+    -- Xóa Part tắt CanCollide (nếu Aggressive = ON sẽ xóa cả Part VFX trong _WorldOrigin & Part chưa neo)
+    if CONFIG.DeleteNonCollideParts and canDeleteScope then
         if obj.CanCollide == false then
-            if not (CONFIG.KeepInteractiveParts and isInteractivePart(obj)) then
-                obj:Destroy()
-                return
+            local allowDelete = aggressive or (not CONFIG.DeleteOnlyAnchoredNonCollide) or (obj.Anchored == true)
+            if allowDelete and not (CONFIG.KeepInteractiveParts and isInteractivePart(obj)) then
+                if aggressive or (#obj:GetJoints() == 0) then
+                    obj:Destroy()
+                    return
+                end
             end
         end
     end
 
-    -- Move part = Delete (KHÔNG xóa Player/NPC/Tool)
-    if CONFIG.DeleteMovingParts and not prot and not wl then
+    -- Xóa Part di chuyển (khi bật AggressiveDeleteParts sẽ xóa cả Part di chuyển trong thư mục VFX)
+    if (CONFIG.DeleteMovingParts or (aggressive and inVFX)) and canDeleteScope then
         local savedPos = trackedPositions[obj]
         if not savedPos then
             trackedPositions[obj] = obj.Position
         elseif (obj.Position - savedPos).Magnitude > 0.1 then
-            obj:Destroy()
-            return
+            if not (CONFIG.KeepInteractiveParts and isInteractivePart(obj)) and (aggressive or #obj:GetJoints() == 0) then
+                obj:Destroy()
+                return
+            end
         end
     end
 
@@ -363,12 +423,11 @@ local function handleBasePart(obj, isRefresh, prot, wl, isNPC)
     end
 
     if not isRefresh then
-        addTracked(obj, prot, wl, isNPC)
+        addTracked(obj, prot, wl, isNPC, inVFX)
     end
 end
 
 local CLASS_ACTION = {
-    -- Phụ kiện & Quần áo
     Accessory = handleDestroyAccessory,
     Hat = handleDestroyAccessory,
     Shirt = handleDestroyAccessory,
@@ -376,12 +435,10 @@ local CLASS_ACTION = {
     ShirtGraphic = handleDestroyAccessory,
     CharacterMesh = handleDestroyAccessory,
 
-    -- 3D UI
     BillboardGui = handleBillboard,
     SurfaceGui = handleSurfaceGui,
     ViewportFrame = handleViewportFrame,
 
-    -- Hiệu ứng âm thanh DSP
     ChorusSoundEffect = handleSoundEffect,
     CompressorSoundEffect = handleSoundEffect,
     DistortionSoundEffect = handleSoundEffect,
@@ -392,7 +449,6 @@ local CLASS_ACTION = {
     ReverbSoundEffect = handleSoundEffect,
     TremoloSoundEffect = handleSoundEffect,
 
-    -- VFX & Highlight & Light
     ParticleEmitter = handleParticle,
     Trail = handleToggleEffect,
     Beam = handleToggleEffect,
@@ -405,7 +461,6 @@ local CLASS_ACTION = {
     SpotLight = handleLight,
     SurfaceLight = handleLight,
 
-    -- PostEffect & Sky
     BloomEffect = handleToggleEffect,
     BlurEffect = handleToggleEffect,
     ColorCorrectionEffect = handleToggleEffect,
@@ -415,13 +470,11 @@ local CLASS_ACTION = {
     Clouds = handleDestroyEffect,
     Sky = handleDestroySky,
 
-    -- Texture & Decal
     Decal = handleDecalTexture,
     Texture = handleDecalTexture,
     SurfaceAppearance = handleSurfaceAppearance,
     SpecialMesh = handleSpecialMesh,
 
-    -- BasePart (trừ Terrain)
     Part = handleBasePart,
     MeshPart = handleBasePart,
     UnionOperation = handleBasePart,
@@ -434,7 +487,6 @@ local CLASS_ACTION = {
     SpawnLocation = handleBasePart,
 }
 
--- Cập nhật trạng thái toàn bộ BillboardGui khi bấm nút
 local function applyBillboardToggle()
     for i = 1, #trackedObjects do
         local obj = trackedObjects[i]
@@ -452,13 +504,11 @@ local function applyBillboardToggle()
     end
 end
 
--- Cập nhật ẩn/hiện toàn bộ NPC khi bấm nút HideNPC
 local function applyNPCToggle()
     for i = 1, #trackedObjects do
         local obj = trackedObjects[i]
         if obj and obj.Parent and trackedIsNPC[obj] then
-            local action = CLASS_ACTION[obj.ClassName]
-            if action == handleBasePart then
+            if CLASS_ACTION[obj.ClassName] == handleBasePart then
                 if npcOriginalTransparency[obj] == nil then
                     npcOriginalTransparency[obj] = obj.Transparency
                 end
@@ -474,7 +524,49 @@ local function applyNPCToggle()
     end
 end
 
--- Hàm kéo thả (Draggable) cho cả Mobile Touch và Chuột PC
+-- Quét xóa ngay các Part VFX/Xuyên khi người dùng bấm bật Xóa Mạnh
+local function applyAggressiveDeleteToggle()
+    if not CONFIG.AggressiveDeleteParts then return end
+    task.spawn(function()
+        local i = 1
+        local steps = 0
+        local startTime = os.clock()
+        while i <= #trackedObjects and CONFIG.AggressiveDeleteParts do
+            local obj = trackedObjects[i]
+            if not obj or not obj:IsDescendantOf(game) then
+                local last = #trackedObjects
+                trackedObjects[i] = trackedObjects[last]
+                trackedObjects[last] = nil
+                if obj then trackedSet[obj] = nil end
+            else
+                if CLASS_ACTION[obj.ClassName] == handleBasePart then
+                    handleBasePart(
+                        obj,
+                        true,
+                        trackedProtected[obj] == true,
+                        trackedWhitelisted[obj] == true,
+                        trackedIsNPC[obj] == true,
+                        trackedInVFX[obj] == true
+                    )
+                end
+                if not obj.Parent or not obj:IsDescendantOf(game) then
+                    local last = #trackedObjects
+                    trackedObjects[i] = trackedObjects[last]
+                    trackedObjects[last] = nil
+                    trackedSet[obj] = nil
+                else
+                    i += 1
+                end
+            end
+            steps += 1
+            if (steps % CONFIG.InitialBatchSize == 0) or (os.clock() - startTime > 0.01) then
+                task.wait()
+                startTime = os.clock()
+            end
+        end
+    end)
+end
+
 local function makeDraggable(dragHandle, targetFrame)
     local dragging = false
     local dragInput, dragStart, startPos
@@ -510,19 +602,18 @@ local function makeDraggable(dragHandle, targetFrame)
     end)
 end
 
--- Hiện thông báo trượt ở trên màn hình
 local function showToast(text, textColor, bgColor, duration)
     if not fixLagGui or not fixLagGui.Parent then return end
 
     local toast = Instance.new("TextLabel")
-    toast.Size = UDim2.new(0, 300, 0, 38)
-    toast.Position = UDim2.new(0.5, -150, 0, -50)
+    toast.Size = UDim2.new(0, 310, 0, 38)
+    toast.Position = UDim2.new(0.5, -155, 0, -50)
     toast.BackgroundColor3 = bgColor
     toast.BackgroundTransparency = 0.08
     toast.BorderSizePixel = 0
     toast.Text = text
     toast.TextColor3 = textColor
-    toast.TextSize = 13
+    toast.TextSize = 12.5
     toast.Font = Enum.Font.GothamBold
     toast.TextWrapped = true
     toast.Active = true
@@ -535,13 +626,13 @@ local function showToast(text, textColor, bgColor, duration)
     makeDraggable(toast, toast)
 
     TweenService:Create(toast, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-        Position = UDim2.new(0.5, -150, 0, 18)
+        Position = UDim2.new(0.5, -155, 0, 18)
     }):Play()
 
     task.delay(duration or 3.5, function()
         if toast and toast.Parent then
             local fadeOut = TweenService:Create(toast, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-                Position = UDim2.new(0.5, -150, 0, -50),
+                Position = UDim2.new(0.5, -155, 0, -50),
                 TextTransparency = 1,
                 BackgroundTransparency = 1
             })
@@ -552,7 +643,6 @@ local function showToast(text, textColor, bgColor, duration)
     end)
 end
 
--- Tạo Giao Diện Draggable + Nút BillboardGui + Nút Ẩn NPC (Auto tắt + Cảnh báo đỏ)
 local function createUI(playerGui)
     local old = playerGui:FindFirstChild("FixLagControlUI")
     if old then old:Destroy() end
@@ -567,8 +657,8 @@ local function createUI(playerGui)
 
     local mainFrame = Instance.new("Frame")
     mainFrame.Name = "MainPanel"
-    mainFrame.Size = UDim2.new(0, 190, 0, 122)
-    mainFrame.Position = UDim2.new(1, -205, 0.22, 0)
+    mainFrame.Size = UDim2.new(0, 200, 0, 152)
+    mainFrame.Position = UDim2.new(1, -215, 0.2, 0)
     mainFrame.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
     mainFrame.BackgroundTransparency = 0.15
     mainFrame.BorderSizePixel = 0
@@ -608,43 +698,49 @@ local function createUI(playerGui)
     minCorner.CornerRadius = UDim.new(0, 6)
     minCorner.Parent = minBtn
 
-    -- Nút 1: Bật/Tắt BillboardGui
+    -- Nút 1: BillboardGui
     local toggleBtn = Instance.new("TextButton")
     toggleBtn.Name = "ToggleBillboardBtn"
-    toggleBtn.Size = UDim2.new(1, -12, 0, 30)
+    toggleBtn.Size = UDim2.new(1, -12, 0, 28)
     toggleBtn.Position = UDim2.new(0, 6, 0, 30)
     toggleBtn.BorderSizePixel = 0
-    toggleBtn.TextSize = 12
+    toggleBtn.TextSize = 11.5
     toggleBtn.Font = Enum.Font.GothamSemibold
     toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
     toggleBtn.Parent = mainFrame
+    Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 6)
 
-    local btnCorner = Instance.new("UICorner")
-    btnCorner.CornerRadius = UDim.new(0, 6)
-    btnCorner.Parent = toggleBtn
+    -- Nút 2: Chọn Xóa Part VFX / Part Xuyên (Có thể gây mất speed)
+    local aggrBtn = Instance.new("TextButton")
+    aggrBtn.Name = "ToggleAggressiveBtn"
+    aggrBtn.Size = UDim2.new(1, -12, 0, 28)
+    aggrBtn.Position = UDim2.new(0, 6, 0, 62)
+    aggrBtn.BorderSizePixel = 0
+    aggrBtn.TextSize = 11
+    aggrBtn.Font = Enum.Font.GothamSemibold
+    aggrBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    aggrBtn.Parent = mainFrame
+    Instance.new("UICorner", aggrBtn).CornerRadius = UDim.new(0, 6)
 
-    -- Nút 2: Bật/Tắt Ẩn NPC (Auto tắt)
+    -- Nút 3: Ẩn NPC
     local npcBtn = Instance.new("TextButton")
     npcBtn.Name = "ToggleHideNPCBtn"
-    npcBtn.Size = UDim2.new(1, -12, 0, 30)
-    npcBtn.Position = UDim2.new(0, 6, 0, 64)
+    npcBtn.Size = UDim2.new(1, -12, 0, 28)
+    npcBtn.Position = UDim2.new(0, 6, 0, 94)
     npcBtn.BorderSizePixel = 0
-    npcBtn.TextSize = 12
+    npcBtn.TextSize = 11.5
     npcBtn.Font = Enum.Font.GothamSemibold
     npcBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
     npcBtn.Parent = mainFrame
+    Instance.new("UICorner", npcBtn).CornerRadius = UDim.new(0, 6)
 
-    local npcCorner = Instance.new("UICorner")
-    npcCorner.CornerRadius = UDim.new(0, 6)
-    npcCorner.Parent = npcBtn
-
-    -- Dòng cảnh báo đỏ dưới nút Ẩn NPC
+    -- Cảnh báo đỏ dưới nút Ẩn NPC
     local warnLabel = Instance.new("TextLabel")
     warnLabel.Name = "NPCWarning"
     warnLabel.Size = UDim2.new(1, -12, 0, 20)
-    warnLabel.Position = UDim2.new(0, 6, 0, 97)
+    warnLabel.Position = UDim2.new(0, 6, 0, 126)
     warnLabel.BackgroundTransparency = 1
-    warnLabel.Text = "⚠ Ko khuyến khích bật (Mất NPC làm NV)"
+    warnLabel.Text = "⚠ Ko khuyến khích bật Ẩn NPC (lỗi NV)"
     warnLabel.TextColor3 = Color3.fromRGB(255, 85, 85)
     warnLabel.TextSize = 9.5
     warnLabel.Font = Enum.Font.GothamBold
@@ -660,6 +756,16 @@ local function createUI(playerGui)
         end
     end
 
+    local function updateAggrVisual()
+        if CONFIG.AggressiveDeleteParts then
+            aggrBtn.Text = "Xóa Part VFX/Xuyên: ON"
+            aggrBtn.BackgroundColor3 = Color3.fromRGB(205, 115, 35)
+        else
+            aggrBtn.Text = "Xóa Part VFX/Xuyên: OFF (Giữ Speed)"
+            aggrBtn.BackgroundColor3 = Color3.fromRGB(52, 95, 145)
+        end
+    end
+
     local function updateNPCVisual()
         if CONFIG.HideNPC then
             npcBtn.Text = "Ẩn NPC: ON (Cảnh báo!)"
@@ -671,12 +777,24 @@ local function createUI(playerGui)
     end
 
     updateBillboardVisual()
+    updateAggrVisual()
     updateNPCVisual()
 
     toggleBtn.MouseButton1Click:Connect(function()
         CONFIG.DisableBillboardGui = not CONFIG.DisableBillboardGui
         updateBillboardVisual()
         applyBillboardToggle()
+    end)
+
+    aggrBtn.MouseButton1Click:Connect(function()
+        CONFIG.AggressiveDeleteParts = not CONFIG.AggressiveDeleteParts
+        updateAggrVisual()
+        if CONFIG.AggressiveDeleteParts then
+            showToast("⚡ Bật Xóa Part VFX/Xuyên (Siêu mượt - có thể mất Speed)", Color3.fromRGB(255, 195, 95), Color3.fromRGB(38, 28, 16), 3.5)
+            applyAggressiveDeleteToggle()
+        else
+            showToast("✓ Tắt Xóa Part VFX/Xuyên (Ưu tiên giữ Speed)", Color3.fromRGB(120, 225, 255), Color3.fromRGB(20, 28, 36), 3)
+        end
     end)
 
     npcBtn.MouseButton1Click:Connect(function()
@@ -692,9 +810,10 @@ local function createUI(playerGui)
     minBtn.MouseButton1Click:Connect(function()
         minimized = not minimized
         toggleBtn.Visible = not minimized
+        aggrBtn.Visible = not minimized
         npcBtn.Visible = not minimized
         warnLabel.Visible = not minimized
-        mainFrame.Size = minimized and UDim2.new(0, 190, 0, 30) or UDim2.new(0, 190, 0, 122)
+        mainFrame.Size = minimized and UDim2.new(0, 200, 0, 30) or UDim2.new(0, 200, 0, 152)
         minBtn.Text = minimized and "+" or "-"
     end)
 
@@ -710,14 +829,14 @@ local function showSuccessNotification()
     showToast("✓ Script FixLag Fully Success!", Color3.fromRGB(90, 240, 140), Color3.fromRGB(22, 26, 24), 4)
 end
 
--- Quét Top-Down (từ trên xuống bằng stack)
-local function scanTopDown(root, baseProt, baseWL, baseIsNPC)
+local function scanTopDown(root, baseProt, baseWL, baseIsNPC, baseInVFX)
     if not root or root == fixLagGui then return end
 
     local stackInst = {}
     local stackProt = {}
     local stackWL = {}
     local stackNPC = {}
+    local stackVFX = {}
     local top = 0
 
     local rootChildren = root:GetChildren()
@@ -727,6 +846,7 @@ local function scanTopDown(root, baseProt, baseWL, baseIsNPC)
         stackProt[top] = baseProt
         stackWL[top] = baseWL
         stackNPC[top] = baseIsNPC
+        stackVFX[top] = baseInVFX
     end
 
     local steps = 0
@@ -739,20 +859,32 @@ local function scanTopDown(root, baseProt, baseWL, baseIsNPC)
         local prot = stackProt[top]
         local wl = stackWL[top]
         local isNPC = stackNPC[top]
+        local inVFX = stackVFX[top]
         stackInst[top] = nil
         top -= 1
 
         if inst and inst.Parent and inst ~= fixLagGui then
             local cn = inst.ClassName
 
-            if not prot then
-                if cn == "Tool" or cn == "Camera" then
+            if cn == "Tool" or cn == "Camera" then
+                prot = true
+            elseif cn == "Folder" or cn == "Model" then
+                local lowerName = string.lower(inst.Name)
+                if ALWAYS_PROTECTED_CONTAINERS[lowerName] then
                     prot = true
-                elseif cn == "Model" and isCharacterOrNPCModel(inst) then
+                elseif VFX_CONTAINERS[lowerName] then
+                    inVFX = true
+                end
+            end
+
+            if cn == "Model" then
+                if isCharacterOrNPCModel(inst) then
                     prot = true
                     if Players:GetPlayerFromCharacter(inst) == nil then
                         isNPC = true
                     end
+                elseif isVehicleModel(inst) then
+                    prot = true
                 end
             end
 
@@ -762,7 +894,7 @@ local function scanTopDown(root, baseProt, baseWL, baseIsNPC)
 
             local action = CLASS_ACTION[cn]
             if action then
-                action(inst, false, prot, wl, isNPC)
+                action(inst, false, prot, wl, isNPC, inVFX)
             end
 
             if inst.Parent then
@@ -773,6 +905,7 @@ local function scanTopDown(root, baseProt, baseWL, baseIsNPC)
                     stackProt[top] = prot
                     stackWL[top] = wl
                     stackNPC[top] = isNPC
+                    stackVFX[top] = inVFX
                 end
             end
         end
@@ -785,7 +918,6 @@ local function scanTopDown(root, baseProt, baseWL, baseIsNPC)
     end
 end
 
--- Xử lý nhanh object mới spawn realtime
 local function processRealtime(obj)
     if not obj or not obj.Parent then return end
     if fixLagGui and (obj == fixLagGui or obj:IsDescendantOf(fixLagGui)) then return end
@@ -793,9 +925,9 @@ local function processRealtime(obj)
     local action = CLASS_ACTION[obj.ClassName]
     if not action then return end
 
-    local prot, isNPC = getProtectionInfoRealtime(obj)
+    local prot, isNPC, inVFX = getProtectionInfoRealtime(obj)
     local wl = isWhitelistedRealtime(obj)
-    action(obj, false, prot, wl, isNPC)
+    action(obj, false, prot, wl, isNPC, inVFX)
 end
 
 local function hookDescendantAdded(container)
@@ -807,7 +939,7 @@ end
 
 local function setupCharacter(character)
     if not character then return end
-    task.defer(scanTopDown, character, true, false, false)
+    task.defer(scanTopDown, character, true, false, false, false)
 end
 
 local function setupPlayer(player)
@@ -838,11 +970,11 @@ task.spawn(function()
         hookDescendantAdded(playerGui)
     end
 
-    scanTopDown(Lighting, false, false, false)
-    scanTopDown(SoundService, false, false, false)
-    scanTopDown(Workspace, false, false, false)
+    scanTopDown(Lighting, false, false, false, false)
+    scanTopDown(SoundService, false, false, false, false)
+    scanTopDown(Workspace, false, false, false, false)
     if playerGui then
-        scanTopDown(playerGui, true, false, false)
+        scanTopDown(playerGui, true, false, false, false)
     end
 
     showSuccessNotification()
@@ -870,7 +1002,8 @@ task.spawn(function()
                         true,
                         trackedProtected[obj] == true,
                         trackedWhitelisted[obj] == true,
-                        trackedIsNPC[obj] == true
+                        trackedIsNPC[obj] == true,
+                        trackedInVFX[obj] == true
                     )
                 end
 
