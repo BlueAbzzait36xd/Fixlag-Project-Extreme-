@@ -1,4 +1,4 @@
---// CẤU HÌNH SCRIPT FIX LAG MOBILE (AD TEST - FARM / PVP + WHITELIST MAP.BASE) //--
+--// CẤU HÌNH SCRIPT FIX LAG MOBILE (AD TEST - FULL COMPLETE) //--
 local CONFIG = {
     -- CHẾ ĐỘ CHƠI (Chuyển trực tiếp bằng nút Mode ở dưới cùng bảng)
     Mode = "Farm",                             -- "Farm" = Fix lag tối đa | "PvP" = Trả skin (trừ accessory), tăng tầm nhìn, giữ mặt đất
@@ -6,8 +6,8 @@ local CONFIG = {
     PvPGraphicsQuality = 10,                   -- Tầm nhìn khi PvP (1 -> 21, mặc định 10 để nhìn xa rõ người/đường đánh)
 
     -- Whitelist mặt đất dùng riêng cho chế độ PvP
-    WhitelistMapBase = true,                   -- Tự động nhận diện đường dẫn Workspace -> Map -> (Đảo) -> Base
-    GroundOnlyIslands = {                      -- Để trống {} = áp dụng Base của mọi đảo trong Map. Muốn riêng Dressrosa thì thêm "dressrosa"
+    WhitelistMapBase = true,                   -- Tự động nhận diện Workspace -> Map -> (Đảo) -> Base
+    GroundOnlyIslands = {                      -- Để trống {} = áp dụng Base mọi đảo. Muốn riêng Dressrosa thì thêm "dressrosa"
         -- "dressrosa",
     },
     GroundWhitelistKeywords = {                -- Từ khóa bổ sung thêm nếu muốn giữ mặt đất khác khi PvP
@@ -29,7 +29,7 @@ local CONFIG = {
     KeepInteractiveParts = true,               -- Giữ lại Part có nút bấm/cổng chạm/ghế/thuyền
 
     -- Tối ưu Nhân vật, Hiệu ứng, Texture
-    RemoveAccessories = true,                  -- Xóa Accessory của Player (ở PvP vẫn xóa Accessory, chỉ giữ/trả áo quần & màu da)
+    RemoveAccessories = true,                  -- Xóa Accessory của Player (PvP vẫn xóa Accessory, chỉ giữ/trả áo quần & màu da)
     HideNPC = false,                           -- AUTO TẮT: Bật lên sẽ ẩn NPC (không khuyến khích vì mất NPC làm nhiệm vụ)
     DisableEffects = true,                     -- Tắt VFX (kể cả Emit), Highlight, Light, PostEffect
     HideTextures = true,                       -- Decal/Texture -> Transparency = 1, xóa SurfaceAppearance & TextureID
@@ -37,7 +37,7 @@ local CONFIG = {
     DisableSoundEffects = true,                -- Tắt DSP SoundEffect (Reverb, Echo...) & AmbientReverb
 
     -- Tối ưu 3D UI
-    DisableBillboardGui = false,               -- Mặc định tắt/bật BillboardGui (chỉnh được bằng nút trên UI)
+    DisableBillboardGui = false,               -- Bật/tắt BillboardGui (chỉnh được bằng nút trên UI)
     DisableSurfaceGui = true,                  -- Tắt màn hình/chữ gắn lên tường
     DisableViewportFrame = true,               -- Tắt khung xem mô hình 3D thu nhỏ trong UI
 
@@ -50,12 +50,12 @@ local CONFIG = {
     RefreshBatchSize = 500,                    -- Lúc Refresh: nhẹ nhàng để giữ FPS mượt khi chơi
     RefreshFrameBudget = 0.004,                -- Lúc Refresh: tối đa 4ms mỗi frame
 
-    -- Whitelist từ khóa tên object quan trọng (VD: cảnh báo skill boss...)
+    -- Whitelist từ khóa tên object quan trọng (giữ nguyên cả part, màu, decal... trừ Light trong ChristmasChimney)
     WhitelistKeywords = {
+        "christmaschimney",
         -- "bosswarning",
         -- "indicator",
         -- "telegraph",
-        -- "christmaschimney",
     }
 }
 
@@ -68,6 +68,7 @@ local ALWAYS_PROTECTED_CONTAINERS = {
     ["enemies"] = true,
     ["characters"] = true,
     ["fruits"] = true,
+    ["christmaschimney"] = true,
 }
 
 -- Thư mục chứa nhiều Part VFX (chỉ xóa Part bên trong khi bật nút Xóa VFX/Xuyên: ON)
@@ -92,12 +93,10 @@ local billboardOriginalState = setmetatable({}, { __mode = "k" })
 local npcOriginalTransparency = setmetatable({}, { __mode = "k" })
 local npcHiddenFlag = setmetatable({}, { __mode = "k" })
 
--- Lưu màu da / vật liệu / quần áo Player để trả lại khi bật PvP
 local playerOriginalColor = setmetatable({}, { __mode = "k" })
 local playerOriginalMaterial = setmetatable({}, { __mode = "k" })
 local hiddenClothingByChar = {}
 
--- Lưu màu / vật liệu / texture mặt đất (Workspace.Map...Base & GroundWhitelistKeywords)
 local groundOriginalColor = setmetatable({}, { __mode = "k" })
 local groundOriginalMaterial = setmetatable({}, { __mode = "k" })
 local groundOriginalTransparency = setmetatable({}, { __mode = "k" })
@@ -211,6 +210,17 @@ local function isVehicleModel(model)
     return model and model.ClassName == "Model" and model:FindFirstChildOfClass("VehicleSeat") ~= nil
 end
 
+local function isInsideChristmasChimney(obj)
+    local current = obj
+    while current and current ~= Workspace and current ~= game do
+        if string.lower(current.Name) == "christmaschimney" then
+            return true
+        end
+        current = current.Parent
+    end
+    return false
+end
+
 local function isWhitelistedRealtime(obj)
     if not hasWhitelist then return false end
     local current = obj
@@ -223,7 +233,6 @@ local function isWhitelistedRealtime(obj)
     return false
 end
 
--- Kiểm tra object có thuộc đường dẫn Workspace -> Map -> (Đảo) -> Base hoặc GroundWhitelistKeywords không
 local function isGroundWLRealtime(obj)
     if not CONFIG.WhitelistMapBase and not hasGroundWhitelist then
         return false
@@ -262,7 +271,6 @@ local function isGroundWLRealtime(obj)
     return inMap and hasBase and islandAllowed
 end
 
--- Trả về: isProtected, isNPC, inVFXFolder, isPlayer
 local function getProtectionInfoRealtime(obj)
     local cam = Workspace.CurrentCamera
     if cam and obj:IsDescendantOf(cam) then
@@ -368,9 +376,7 @@ local function syncAllPlayersClothing()
             if char and char.Parent then
                 for i = 1, #list do
                     local item = list[i]
-                    if item then
-                        pcall(function() item.Parent = char end)
-                    end
+                    if item then pcall(function() item.Parent = char end) end
                 end
             else
                 for i = 1, #list do
@@ -468,7 +474,12 @@ local function handleExplosion(obj, isRefresh, prot, wl, isNPC, inVFX, isPlayer,
     if not isRefresh then addTracked(obj, prot, wl, isNPC, inVFX, isPlayer, isGroundWL) end
 end
 
+-- Xóa luôn Light nằm trong ChristmasChimney, còn lại giữ nguyên
 local function handleLight(obj, isRefresh, prot, wl, isNPC, inVFX, isPlayer, isGroundWL)
+    if isInsideChristmasChimney(obj) then
+        obj:Destroy()
+        return
+    end
     if wl or not CONFIG.DisableEffects then return end
     obj.Enabled = false
     obj.Shadows = false
@@ -604,7 +615,7 @@ local function handleBasePart(obj, isRefresh, prot, wl, isNPC, inVFX, isPlayer, 
         end
     end
 
-    if CONFIG.TurnPartsGray then
+    if CONFIG.TurnPartsGray and not wl then
         local cn = obj.ClassName
         if isPvP and isPlayer then
             if playerOriginalColor[obj] and obj.Color ~= playerOriginalColor[obj] then
@@ -653,7 +664,6 @@ local CLASS_ACTION = {
     Accessory = handleDestroyAccessory,
     Hat = handleDestroyAccessory,
     CharacterMesh = handleDestroyAccessory,
-
     Shirt = handleClothing,
     Pants = handleClothing,
     ShirtGraphic = handleClothing,
@@ -715,9 +725,7 @@ local function applyBillboardToggle()
         local obj = trackedObjects[i]
         if obj and obj.Parent and obj.ClassName == "BillboardGui" and not trackedWhitelisted[obj] then
             if CONFIG.DisableBillboardGui then
-                if billboardOriginalState[obj] == nil then
-                    billboardOriginalState[obj] = obj.Enabled
-                end
+                if billboardOriginalState[obj] == nil then billboardOriginalState[obj] = obj.Enabled end
                 obj.Enabled = false
             else
                 local orig = billboardOriginalState[obj]
@@ -730,18 +738,14 @@ end
 local function applyNPCToggle()
     for i = 1, #trackedObjects do
         local obj = trackedObjects[i]
-        if obj and obj.Parent and trackedIsNPC[obj] then
-            if CLASS_ACTION[obj.ClassName] == handleBasePart then
-                if npcOriginalTransparency[obj] == nil then
-                    npcOriginalTransparency[obj] = obj.Transparency
-                end
-                if CONFIG.HideNPC then
-                    obj.Transparency = 1
-                    npcHiddenFlag[obj] = true
-                elseif npcHiddenFlag[obj] then
-                    obj.Transparency = npcOriginalTransparency[obj] or 0
-                    npcHiddenFlag[obj] = nil
-                end
+        if obj and obj.Parent and trackedIsNPC[obj] and CLASS_ACTION[obj.ClassName] == handleBasePart then
+            if npcOriginalTransparency[obj] == nil then npcOriginalTransparency[obj] = obj.Transparency end
+            if CONFIG.HideNPC then
+                obj.Transparency = 1
+                npcHiddenFlag[obj] = true
+            elseif npcHiddenFlag[obj] then
+                obj.Transparency = npcOriginalTransparency[obj] or 0
+                npcHiddenFlag[obj] = nil
             end
         end
     end
@@ -750,9 +754,7 @@ end
 local function applyAggressiveDeleteToggle()
     if not CONFIG.AggressiveDeleteParts then return end
     task.spawn(function()
-        local i = 1
-        local steps = 0
-        local startTime = os.clock()
+        local i, steps, startTime = 1, 0, os.clock()
         while i <= #trackedObjects and CONFIG.AggressiveDeleteParts do
             local obj = trackedObjects[i]
             if not obj or not obj:IsDescendantOf(game) then
@@ -762,16 +764,7 @@ local function applyAggressiveDeleteToggle()
                 if obj then trackedSet[obj] = nil end
             else
                 if CLASS_ACTION[obj.ClassName] == handleBasePart then
-                    handleBasePart(
-                        obj,
-                        true,
-                        trackedProtected[obj] == true,
-                        trackedWhitelisted[obj] == true,
-                        trackedIsNPC[obj] == true,
-                        trackedInVFX[obj] == true,
-                        trackedIsPlayer[obj] == true,
-                        trackedIsGroundWL[obj] == true
-                    )
+                    handleBasePart(obj, true, trackedProtected[obj] == true, trackedWhitelisted[obj] == true, trackedIsNPC[obj] == true, trackedInVFX[obj] == true, trackedIsPlayer[obj] == true, trackedIsGroundWL[obj] == true)
                 end
                 if not obj.Parent or not obj:IsDescendantOf(game) then
                     local last = #trackedObjects
@@ -794,29 +787,18 @@ end
 local function applyModeChange()
     modeApplyVersion += 1
     local myVersion = modeApplyVersion
-
     optimizeGraphics()
     syncAllPlayersClothing()
 
     task.spawn(function()
-        local steps = 0
-        local startTime = os.clock()
+        local steps, startTime = 0, os.clock()
         for i = 1, #trackedObjects do
             if modeApplyVersion ~= myVersion then return end
             local obj = trackedObjects[i]
             if obj and obj.Parent and (trackedIsPlayer[obj] or trackedIsGroundWL[obj]) then
                 local action = CLASS_ACTION[obj.ClassName]
                 if action then
-                    action(
-                        obj,
-                        true,
-                        trackedProtected[obj] == true,
-                        trackedWhitelisted[obj] == true,
-                        trackedIsNPC[obj] == true,
-                        trackedInVFX[obj] == true,
-                        trackedIsPlayer[obj] == true,
-                        trackedIsGroundWL[obj] == true
-                    )
+                    action(obj, true, trackedProtected[obj] == true, trackedWhitelisted[obj] == true, trackedIsNPC[obj] == true, trackedInVFX[obj] == true, trackedIsPlayer[obj] == true, trackedIsGroundWL[obj] == true)
                 end
             end
             steps += 1
@@ -829,43 +811,32 @@ local function applyModeChange()
 end
 
 local function makeDraggable(dragHandle, targetFrame)
-    local dragging = false
-    local dragInput, dragStart, startPos
-
+    local dragging, dragInput, dragStart, startPos = false
     dragHandle.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             dragging = true
             dragStart = input.Position
             startPos = targetFrame.Position
-
             input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then
-                    dragging = false
-                end
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
             end)
         end
     end)
-
     dragHandle.InputChanged:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
             dragInput = input
         end
     end)
-
     UserInputService.InputChanged:Connect(function(input)
         if input == dragInput and dragging then
             local delta = input.Position - dragStart
-            targetFrame.Position = UDim2.new(
-                startPos.X.Scale, startPos.X.Offset + delta.X,
-                startPos.Y.Scale, startPos.Y.Offset + delta.Y
-            )
+            targetFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
         end
     end)
 end
 
 local function showToast(text, textColor, bgColor, duration)
     if not fixLagGui or not fixLagGui.Parent then return end
-
     local toast = Instance.new("TextLabel")
     toast.Size = UDim2.new(0, 310, 0, 38)
     toast.Position = UDim2.new(0.5, -155, 0, -50)
@@ -879,26 +850,31 @@ local function showToast(text, textColor, bgColor, duration)
     toast.TextWrapped = true
     toast.Active = true
     toast.Parent = fixLagGui
-
     Instance.new("UICorner", toast).CornerRadius = UDim.new(0, 8)
     makeDraggable(toast, toast)
 
-    TweenService:Create(toast, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-        Position = UDim2.new(0.5, -155, 0, 18)
-    }):Play()
-
+    TweenService:Create(toast, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = UDim2.new(0.5, -155, 0, 18) }):Play()
     task.delay(duration or 3.5, function()
         if toast and toast.Parent then
-            local fadeOut = TweenService:Create(toast, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-                Position = UDim2.new(0.5, -155, 0, -50),
-                TextTransparency = 1,
-                BackgroundTransparency = 1
-            })
+            local fadeOut = TweenService:Create(toast, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Position = UDim2.new(0.5, -155, 0, -50), TextTransparency = 1, BackgroundTransparency = 1 })
             fadeOut:Play()
             fadeOut.Completed:Wait()
             if toast then toast:Destroy() end
         end
     end)
+end
+
+local function makeBtn(parent, y, h, size, font)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, -12, 0, h)
+    b.Position = UDim2.new(0, 6, 0, y)
+    b.BorderSizePixel = 0
+    b.TextSize = size
+    b.Font = font or Enum.Font.GothamSemibold
+    b.TextColor3 = Color3.fromRGB(255, 255, 255)
+    b.Parent = parent
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+    return b
 end
 
 local function createUI(playerGui)
@@ -922,11 +898,9 @@ local function createUI(playerGui)
     mainFrame.BorderSizePixel = 0
     mainFrame.Active = true
     mainFrame.Parent = screenGui
-
     Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 8)
 
     local header = Instance.new("TextLabel")
-    header.Name = "DragHeader"
     header.Size = UDim2.new(1, -30, 0, 26)
     header.Position = UDim2.new(0, 6, 0, 2)
     header.BackgroundTransparency = 1
@@ -951,41 +925,11 @@ local function createUI(playerGui)
     minBtn.Parent = mainFrame
     Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 6)
 
-    local toggleBtn = Instance.new("TextButton")
-    toggleBtn.Name = "ToggleBillboardBtn"
-    toggleBtn.Size = UDim2.new(1, -12, 0, 28)
-    toggleBtn.Position = UDim2.new(0, 6, 0, 30)
-    toggleBtn.BorderSizePixel = 0
-    toggleBtn.TextSize = 11.5
-    toggleBtn.Font = Enum.Font.GothamSemibold
-    toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    toggleBtn.Parent = mainFrame
-    Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 6)
-
-    local aggrBtn = Instance.new("TextButton")
-    aggrBtn.Name = "ToggleAggressiveBtn"
-    aggrBtn.Size = UDim2.new(1, -12, 0, 28)
-    aggrBtn.Position = UDim2.new(0, 6, 0, 62)
-    aggrBtn.BorderSizePixel = 0
-    aggrBtn.TextSize = 11
-    aggrBtn.Font = Enum.Font.GothamSemibold
-    aggrBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    aggrBtn.Parent = mainFrame
-    Instance.new("UICorner", aggrBtn).CornerRadius = UDim.new(0, 6)
-
-    local npcBtn = Instance.new("TextButton")
-    npcBtn.Name = "ToggleHideNPCBtn"
-    npcBtn.Size = UDim2.new(1, -12, 0, 28)
-    npcBtn.Position = UDim2.new(0, 6, 0, 94)
-    npcBtn.BorderSizePixel = 0
-    npcBtn.TextSize = 11.5
-    npcBtn.Font = Enum.Font.GothamSemibold
-    npcBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    npcBtn.Parent = mainFrame
-    Instance.new("UICorner", npcBtn).CornerRadius = UDim.new(0, 6)
+    local toggleBtn = makeBtn(mainFrame, 30, 28, 11.5)
+    local aggrBtn = makeBtn(mainFrame, 62, 28, 11)
+    local npcBtn = makeBtn(mainFrame, 94, 28, 11.5)
 
     local warnLabel = Instance.new("TextLabel")
-    warnLabel.Name = "NPCWarning"
     warnLabel.Size = UDim2.new(1, -12, 0, 18)
     warnLabel.Position = UDim2.new(0, 6, 0, 125)
     warnLabel.BackgroundTransparency = 1
@@ -995,71 +939,32 @@ local function createUI(playerGui)
     warnLabel.Font = Enum.Font.GothamBold
     warnLabel.Parent = mainFrame
 
-    local modeBtn = Instance.new("TextButton")
-    modeBtn.Name = "ToggleModeBtn"
-    modeBtn.Size = UDim2.new(1, -12, 0, 32)
-    modeBtn.Position = UDim2.new(0, 6, 0, 148)
-    modeBtn.BorderSizePixel = 0
-    modeBtn.TextSize = 12
-    modeBtn.Font = Enum.Font.GothamBold
-    modeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    modeBtn.Parent = mainFrame
-    Instance.new("UICorner", modeBtn).CornerRadius = UDim.new(0, 6)
+    local modeBtn = makeBtn(mainFrame, 148, 32, 12, Enum.Font.GothamBold)
 
-    local function updateBillboardVisual()
-        if CONFIG.DisableBillboardGui then
-            toggleBtn.Text = "BillboardGui: OFF"
-            toggleBtn.BackgroundColor3 = Color3.fromRGB(170, 55, 55)
-        else
-            toggleBtn.Text = "BillboardGui: ON"
-            toggleBtn.BackgroundColor3 = Color3.fromRGB(46, 145, 85)
-        end
+    local function refreshVisuals()
+        toggleBtn.Text = CONFIG.DisableBillboardGui and "BillboardGui: OFF" or "BillboardGui: ON"
+        toggleBtn.BackgroundColor3 = CONFIG.DisableBillboardGui and Color3.fromRGB(170, 55, 55) or Color3.fromRGB(46, 145, 85)
+
+        aggrBtn.Text = CONFIG.AggressiveDeleteParts and "Xóa Part VFX/Xuyên: ON" or "Xóa Part VFX/Xuyên: OFF (Giữ Speed)"
+        aggrBtn.BackgroundColor3 = CONFIG.AggressiveDeleteParts and Color3.fromRGB(205, 115, 35) or Color3.fromRGB(52, 95, 145)
+
+        npcBtn.Text = CONFIG.HideNPC and "Ẩn NPC: ON (Cảnh báo!)" or "Ẩn NPC: OFF (Mặc định)"
+        npcBtn.BackgroundColor3 = CONFIG.HideNPC and Color3.fromRGB(195, 45, 45) or Color3.fromRGB(58, 62, 72)
+
+        modeBtn.Text = (CONFIG.Mode == "PvP") and "⚔ Mode: PVP (Skin + Mặt đất)" or "🌾 Mode: FARM (Fix Lag Max)"
+        modeBtn.BackgroundColor3 = (CONFIG.Mode == "PvP") and Color3.fromRGB(145, 65, 195) or Color3.fromRGB(45, 130, 95)
     end
-
-    local function updateAggrVisual()
-        if CONFIG.AggressiveDeleteParts then
-            aggrBtn.Text = "Xóa Part VFX/Xuyên: ON"
-            aggrBtn.BackgroundColor3 = Color3.fromRGB(205, 115, 35)
-        else
-            aggrBtn.Text = "Xóa Part VFX/Xuyên: OFF (Giữ Speed)"
-            aggrBtn.BackgroundColor3 = Color3.fromRGB(52, 95, 145)
-        end
-    end
-
-    local function updateNPCVisual()
-        if CONFIG.HideNPC then
-            npcBtn.Text = "Ẩn NPC: ON (Cảnh báo!)"
-            npcBtn.BackgroundColor3 = Color3.fromRGB(195, 45, 45)
-        else
-            npcBtn.Text = "Ẩn NPC: OFF (Mặc định)"
-            npcBtn.BackgroundColor3 = Color3.fromRGB(58, 62, 72)
-        end
-    end
-
-    local function updateModeVisual()
-        if CONFIG.Mode == "PvP" then
-            modeBtn.Text = "⚔ Mode: PVP (Skin + Mặt đất)"
-            modeBtn.BackgroundColor3 = Color3.fromRGB(145, 65, 195)
-        else
-            modeBtn.Text = "🌾 Mode: FARM (Fix Lag Max)"
-            modeBtn.BackgroundColor3 = Color3.fromRGB(45, 130, 95)
-        end
-    end
-
-    updateBillboardVisual()
-    updateAggrVisual()
-    updateNPCVisual()
-    updateModeVisual()
+    refreshVisuals()
 
     toggleBtn.MouseButton1Click:Connect(function()
         CONFIG.DisableBillboardGui = not CONFIG.DisableBillboardGui
-        updateBillboardVisual()
+        refreshVisuals()
         applyBillboardToggle()
     end)
 
     aggrBtn.MouseButton1Click:Connect(function()
         CONFIG.AggressiveDeleteParts = not CONFIG.AggressiveDeleteParts
-        updateAggrVisual()
+        refreshVisuals()
         if CONFIG.AggressiveDeleteParts then
             showToast("⚡ Bật Xóa Part VFX/Xuyên (Siêu mượt - có thể mất Speed)", Color3.fromRGB(255, 195, 95), Color3.fromRGB(38, 28, 16), 3.5)
             applyAggressiveDeleteToggle()
@@ -1070,7 +975,7 @@ local function createUI(playerGui)
 
     npcBtn.MouseButton1Click:Connect(function()
         CONFIG.HideNPC = not CONFIG.HideNPC
-        updateNPCVisual()
+        refreshVisuals()
         applyNPCToggle()
         if CONFIG.HideNPC then
             showToast("⚠ Cảnh báo: Không khuyến khích bật Ẩn NPC!", Color3.fromRGB(255, 95, 95), Color3.fromRGB(40, 18, 18), 3.5)
@@ -1079,7 +984,7 @@ local function createUI(playerGui)
 
     modeBtn.MouseButton1Click:Connect(function()
         CONFIG.Mode = (CONFIG.Mode == "Farm") and "PvP" or "Farm"
-        updateModeVisual()
+        refreshVisuals()
         applyModeChange()
         if CONFIG.Mode == "PvP" then
             showToast("⚔ Đã bật Mode PvP (Hiện Skin, Mặt đất Base & Tăng Tầm nhìn)", Color3.fromRGB(220, 165, 255), Color3.fromRGB(35, 20, 45), 3.5)
@@ -1115,15 +1020,7 @@ end
 local function scanTopDown(root, baseProt, baseWL, baseIsNPC, baseInVFX, baseIsPlayer, baseIsGroundWL)
     if not root or root == fixLagGui then return end
 
-    local stackInst = {}
-    local stackProt = {}
-    local stackWL = {}
-    local stackNPC = {}
-    local stackVFX = {}
-    local stackPlayer = {}
-    local stackGround = {}
-    local stackMap = {}
-    local stackIslandOK = {}
+    local stackInst, stackProt, stackWL, stackNPC, stackVFX, stackPlayer, stackGround, stackMap, stackIslandOK = {}, {}, {}, {}, {}, {}, {}, {}, {}
     local top = 0
 
     local rootChildren = root:GetChildren()
@@ -1140,10 +1037,8 @@ local function scanTopDown(root, baseProt, baseWL, baseIsNPC, baseInVFX, baseIsP
         stackIslandOK[top] = not hasIslandFilter
     end
 
-    local steps = 0
-    local startTime = os.clock()
-    local batchSize = CONFIG.InitialBatchSize
-    local frameBudget = CONFIG.InitialFrameBudget
+    local steps, startTime = 0, os.clock()
+    local batchSize, frameBudget = CONFIG.InitialBatchSize, CONFIG.InitialFrameBudget
 
     while top > 0 do
         local inst = stackInst[top]
@@ -1189,7 +1084,6 @@ local function scanTopDown(root, baseProt, baseWL, baseIsNPC, baseInVFX, baseIsP
                 wl = matchesNameList(inst.Name, lowerKeywords)
             end
 
-            -- Nhận diện đường dẫn Workspace -> Map -> (Đảo) -> Base
             if not inMap and inst.Parent == Workspace and lowerName == "map" then
                 inMap = true
             elseif inMap and hasIslandFilter and inst.Parent and inst.Parent.Parent == Workspace then
@@ -1309,10 +1203,7 @@ task.spawn(function()
         task.wait(CONFIG.RefreshInterval)
         optimizeGraphics()
 
-        local i = 1
-        local steps = 0
-        local startTime = os.clock()
-
+        local i, steps, startTime = 1, 0, os.clock()
         while i <= #trackedObjects do
             local obj = trackedObjects[i]
             if not obj or not obj:IsDescendantOf(game) then
