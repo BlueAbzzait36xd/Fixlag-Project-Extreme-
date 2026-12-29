@@ -55,6 +55,7 @@ local CONFIG = {
         -- "bosswarning",
         -- "indicator",
         -- "telegraph",
+        -- "christmaschimney",
     }
 }
 
