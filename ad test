@@ -22,7 +22,7 @@ local CONFIG = {
     DisableSoundEffects = true,                -- Tắt DSP SoundEffect (Reverb, Echo...) & AmbientReverb
 
     -- Tối ưu 3D UI
-    DisableBillboardGui = true,                -- Mặc định tắt BillboardGui (bật/tắt lại bằng nút trên UI)
+    DisableBillboardGui = false,                -- Mặc định tắt BillboardGui (bật/tắt lại bằng nút trên UI)
     DisableSurfaceGui = true,                  -- Tắt màn hình/chữ gắn lên tường
     DisableViewportFrame = true,               -- Tắt khung xem mô hình 3D thu nhỏ trong UI
 
