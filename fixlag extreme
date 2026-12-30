@@ -50,7 +50,7 @@ local CONFIG = {
     RefreshBatchSize = 500,                    -- Lúc Refresh: nhẹ nhàng để giữ FPS mượt khi chơi
     RefreshFrameBudget = 0.004,                -- Lúc Refresh: tối đa 4ms mỗi frame
 
-    -- Whitelist từ khóa tên object quan trọng (giữ nguyên cả part, màu, decal... trừ Light trong ChristmasChimney)
+    -- Whitelist từ khóa tên object quan trọng
     WhitelistKeywords = {
         "christmaschimney",
         -- "bosswarning",
@@ -76,6 +76,23 @@ local VFX_CONTAINERS = {
     ["_worldorigin"] = true,
     ["effects"] = true,
     ["vfx"] = true,
+}
+
+-- Auto Whitelist trong Workspace -> Map -> Boat Castle
+local BOAT_CASTLE_TELE_NAMES = {
+    ["mapteleporta"] = true,
+    ["mapteleportb"] = true,
+    ["mapteleportc"] = true,
+}
+local BOAT_CASTLE_KEEP_NAMES = {
+    ["lod-c"] = true,
+    -- ["lod-a"] = true, -- bỏ -- nếu muốn giữ cả LOD-A
+    -- ["lod-b"] = true, -- bỏ -- nếu muốn giữ cả LOD-B
+}
+
+-- Auto Whitelist trong Workspace -> Map -> CakeLoaf
+local CAKE_LOAF_KEEP_NAMES = {
+    ["bigmirror"] = true,
 }
 
 local Players = game:GetService("Players")
@@ -221,16 +238,47 @@ local function isInsideChristmasChimney(obj)
     return false
 end
 
-local function isWhitelistedRealtime(obj)
-    if not hasWhitelist then return false end
+local function isInsideBoatCastleTele(obj)
+    local hitTele, inBoatCastle = false, false
     local current = obj
     while current and current ~= Workspace and current ~= game do
-        if matchesNameList(current.Name, lowerKeywords) then
-            return true
+        local lowerName = string.lower(current.Name)
+        if BOAT_CASTLE_TELE_NAMES[lowerName] then
+            hitTele = true
+        elseif lowerName == "boat castle" and current.Parent and string.lower(current.Parent.Name) == "map" and current.Parent.Parent == Workspace then
+            inBoatCastle = true
+            break
         end
         current = current.Parent
     end
-    return false
+    return hitTele and inBoatCastle
+end
+
+local function isWhitelistedRealtime(obj)
+    local hitBoatTarget, inBoatCastle = false, false
+    local hitCakeTarget, inCakeLoaf = false, false
+    local current = obj
+    while current and current ~= Workspace and current ~= game do
+        local lowerName = string.lower(current.Name)
+        if hasWhitelist and matchesNameList(current.Name, lowerKeywords) then
+            return true
+        end
+        if BOAT_CASTLE_TELE_NAMES[lowerName] or BOAT_CASTLE_KEEP_NAMES[lowerName] then
+            hitBoatTarget = true
+        elseif CAKE_LOAF_KEEP_NAMES[lowerName] then
+            hitCakeTarget = true
+        elseif current.Parent and string.lower(current.Parent.Name) == "map" and current.Parent.Parent == Workspace then
+            if lowerName == "boat castle" then
+                inBoatCastle = true
+                if hitBoatTarget then return true end
+            elseif lowerName == "cakeloaf" then
+                inCakeLoaf = true
+                if hitCakeTarget then return true end
+            end
+        end
+        current = current.Parent
+    end
+    return (inBoatCastle and hitBoatTarget) or (inCakeLoaf and hitCakeTarget)
 end
 
 local function isGroundWLRealtime(obj)
@@ -238,11 +286,8 @@ local function isGroundWLRealtime(obj)
         return false
     end
 
-    local hasBase = false
-    local inMap = false
-    local islandAllowed = not hasIslandFilter
-    local prevNode = nil
-    local current = obj
+    local hasBase, inMap, islandAllowed = false, false, not hasIslandFilter
+    local prevNode, current = nil, obj
 
     while current and current ~= Workspace and current ~= game do
         local lowerName = string.lower(current.Name)
@@ -277,22 +322,33 @@ local function getProtectionInfoRealtime(obj)
         return true, false, false, false
     end
 
-    local isProt = false
-    local isNPC = false
-    local inVFX = false
-    local isPlayer = false
+    local isProt, isNPC, inVFX, isPlayer = false, false, false, false
+    local hitBoatTarget, hitCakeTarget = false, false
     local current = obj
 
     while current and current ~= Workspace do
         local cn = current.ClassName
+        local lowerName = string.lower(current.Name)
+
         if cn == "Tool" or cn == "Camera" then
             isProt = true
         elseif cn == "Folder" or cn == "Model" then
-            local lowerName = string.lower(current.Name)
             if ALWAYS_PROTECTED_CONTAINERS[lowerName] then
                 isProt = true
             elseif VFX_CONTAINERS[lowerName] then
                 inVFX = true
+            end
+        end
+
+        if BOAT_CASTLE_TELE_NAMES[lowerName] or BOAT_CASTLE_KEEP_NAMES[lowerName] then
+            hitBoatTarget = true
+        elseif CAKE_LOAF_KEEP_NAMES[lowerName] then
+            hitCakeTarget = true
+        elseif current.Parent and string.lower(current.Parent.Name) == "map" and current.Parent.Parent == Workspace then
+            if lowerName == "boat castle" and hitBoatTarget then
+                isProt = true
+            elseif lowerName == "cakeloaf" and hitCakeTarget then
+                isProt = true
             end
         end
 
@@ -987,7 +1043,7 @@ local function createUI(playerGui)
         refreshVisuals()
         applyModeChange()
         if CONFIG.Mode == "PvP" then
-            showToast("⚔ Đã bật Mode PvP (Hiện Skin, Mặt đất Base & Tăng Tầm nhìn)", Color3.fromRGB(220, 165, 255), Color3.fromRGB(35, 20, 45), 3.5)
+            showToast("⚔ Đã bật Mode PvP (Hiện Skin, Mặt đất & Tăng Tầm nhìn)", Color3.fromRGB(220, 165, 255), Color3.fromRGB(35, 20, 45), 3.5)
         else
             showToast("🌾 Đã bật Mode Farm (Fix Lag Tối Đa)", Color3.fromRGB(120, 245, 175), Color3.fromRGB(20, 35, 26), 3)
         end
@@ -1020,7 +1076,7 @@ end
 local function scanTopDown(root, baseProt, baseWL, baseIsNPC, baseInVFX, baseIsPlayer, baseIsGroundWL)
     if not root or root == fixLagGui then return end
 
-    local stackInst, stackProt, stackWL, stackNPC, stackVFX, stackPlayer, stackGround, stackMap, stackIslandOK = {}, {}, {}, {}, {}, {}, {}, {}, {}
+    local stackInst, stackProt, stackWL, stackNPC, stackVFX, stackPlayer, stackGround, stackMap, stackIslandOK, stackBoat, stackCake = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
     local top = 0
 
     local rootChildren = root:GetChildren()
@@ -1035,6 +1091,8 @@ local function scanTopDown(root, baseProt, baseWL, baseIsNPC, baseInVFX, baseIsP
         stackGround[top] = baseIsGroundWL
         stackMap[top] = false
         stackIslandOK[top] = not hasIslandFilter
+        stackBoat[top] = false
+        stackCake[top] = false
     end
 
     local steps, startTime = 0, os.clock()
@@ -1050,6 +1108,8 @@ local function scanTopDown(root, baseProt, baseWL, baseIsNPC, baseInVFX, baseIsP
         local isGroundWL = stackGround[top]
         local inMap = stackMap[top]
         local islandOK = stackIslandOK[top]
+        local inBoatCastle = stackBoat[top]
+        local inCakeLoaf = stackCake[top]
         stackInst[top] = nil
         top -= 1
 
@@ -1086,8 +1146,22 @@ local function scanTopDown(root, baseProt, baseWL, baseIsNPC, baseInVFX, baseIsP
 
             if not inMap and inst.Parent == Workspace and lowerName == "map" then
                 inMap = true
-            elseif inMap and hasIslandFilter and inst.Parent and inst.Parent.Parent == Workspace then
-                islandOK = (groundIslandFilter[lowerName] == true)
+            elseif inMap and inst.Parent and inst.Parent.Parent == Workspace then
+                if hasIslandFilter then
+                    islandOK = (groundIslandFilter[lowerName] == true)
+                end
+                if lowerName == "boat castle" then
+                    inBoatCastle = true
+                elseif lowerName == "cakeloaf" then
+                    inCakeLoaf = true
+                end
+            end
+
+            if (inBoatCastle and (BOAT_CASTLE_TELE_NAMES[lowerName] or BOAT_CASTLE_KEEP_NAMES[lowerName]))
+                or (inCakeLoaf and CAKE_LOAF_KEEP_NAMES[lowerName])
+            then
+                prot = true
+                wl = true
             end
 
             if not isGroundWL then
@@ -1098,9 +1172,13 @@ local function scanTopDown(root, baseProt, baseWL, baseIsNPC, baseInVFX, baseIsP
                 end
             end
 
-            local action = CLASS_ACTION[cn]
-            if action then
-                action(inst, false, prot, wl, isNPC, inVFX, isPlayer, isGroundWL)
+            if inBoatCastle and lowerName == "color" and isInsideBoatCastleTele(inst) then
+                inst:Destroy()
+            else
+                local action = CLASS_ACTION[cn]
+                if action then
+                    action(inst, false, prot, wl, isNPC, inVFX, isPlayer, isGroundWL)
+                end
             end
 
             if inst.Parent then
@@ -1116,6 +1194,8 @@ local function scanTopDown(root, baseProt, baseWL, baseIsNPC, baseInVFX, baseIsP
                     stackGround[top] = isGroundWL
                     stackMap[top] = inMap
                     stackIslandOK[top] = islandOK
+                    stackBoat[top] = inBoatCastle
+                    stackCake[top] = inCakeLoaf
                 end
             end
         end
@@ -1131,6 +1211,11 @@ end
 local function processRealtime(obj)
     if not obj or not obj.Parent then return end
     if fixLagGui and (obj == fixLagGui or obj:IsDescendantOf(fixLagGui)) then return end
+
+    if string.lower(obj.Name) == "color" and isInsideBoatCastleTele(obj) then
+        obj:Destroy()
+        return
+    end
 
     local action = CLASS_ACTION[obj.ClassName]
     if not action then return end
